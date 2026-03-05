@@ -29,7 +29,41 @@
     </ul>
     <div class="sidebar-section">Collections</div>
     <ul class="sidebar-collections" id="sidebar-collections"></ul>
+    <div class="sidebar-footer">
+      <button class="sidebar-settings-btn" id="btn-settings" title="Settings">
+        <span class="icon">⚙</span> Settings
+      </button>
+    </div>
   </aside>
+
+  <!-- Settings Modal -->
+  <div class="modal-overlay" id="settings-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title">Settings</span>
+        <button class="modal-close" id="btn-close-settings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="modal-label">Port</label>
+        <input type="number" class="modal-input" id="cfg-port" min="1024" max="65535">
+
+        <label class="modal-label">Collections</label>
+        <div class="modal-hint">Directories to scan for projects (one level deep)</div>
+        <div id="cfg-collections"></div>
+        <div class="collection-add">
+          <input type="text" class="modal-input" id="cfg-new-collection" placeholder="/path/to/projects">
+          <button class="btn btn-secondary" id="btn-add-collection">Add</button>
+        </div>
+
+        <div class="modal-label" style="margin-top:16px">Config file</div>
+        <div class="modal-hint" id="cfg-path" style="user-select:all"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btn-cancel-settings">Cancel</button>
+        <button class="btn btn-primary" id="btn-save-settings">Save</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Main -->
   <div class="main">
@@ -114,6 +148,18 @@ function bgGradient(name) {
 }
 
 // ===== Fetching =====
+let configData = { port: 3945, collections: [] };
+let configPath = "";
+
+async function loadConfig() {
+  try {
+    const res = await fetch("/api/config");
+    const data = await res.json();
+    configData = data.config;
+    configPath = data.configPath;
+  } catch (_) {}
+}
+
 async function loadProjects() {
   try {
     const res = await fetch("/api/projects");
@@ -284,8 +330,82 @@ document.getElementById("content").addEventListener("click", e => {
   navigator.clipboard.writeText(path).catch(() => {});
 });
 
+// ===== Settings Modal =====
+const overlay = document.getElementById("settings-overlay");
+let editCollections = [];
+
+function openSettings() {
+  editCollections = [...configData.collections];
+  document.getElementById("cfg-port").value = configData.port;
+  document.getElementById("cfg-path").textContent = configPath;
+  renderEditCollections();
+  overlay.classList.add("open");
+}
+
+function closeSettings() {
+  overlay.classList.remove("open");
+}
+
+function renderEditCollections() {
+  const el = document.getElementById("cfg-collections");
+  el.innerHTML = editCollections.map((c, i) => `
+    <div class="collection-row">
+      <span class="collection-path">${esc(c)}</span>
+      <button class="collection-remove" data-idx="${i}" title="Remove">&times;</button>
+    </div>
+  `).join("");
+}
+
+document.getElementById("cfg-collections").addEventListener("click", e => {
+  const btn = e.target.closest("[data-idx]");
+  if (!btn) return;
+  editCollections.splice(parseInt(btn.dataset.idx), 1);
+  renderEditCollections();
+});
+
+document.getElementById("btn-add-collection").addEventListener("click", () => {
+  const input = document.getElementById("cfg-new-collection");
+  const val = input.value.trim();
+  if (val && !editCollections.includes(val)) {
+    editCollections.push(val);
+    renderEditCollections();
+    input.value = "";
+  }
+});
+
+document.getElementById("cfg-new-collection").addEventListener("keydown", e => {
+  if (e.key === "Enter") document.getElementById("btn-add-collection").click();
+});
+
+document.getElementById("btn-settings").addEventListener("click", openSettings);
+document.getElementById("btn-close-settings").addEventListener("click", closeSettings);
+document.getElementById("btn-cancel-settings").addEventListener("click", closeSettings);
+overlay.addEventListener("click", e => { if (e.target === overlay) closeSettings(); });
+
+document.getElementById("btn-save-settings").addEventListener("click", async () => {
+  const port = parseInt(document.getElementById("cfg-port").value) || configData.port;
+  try {
+    const res = await fetch("/api/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port, collections: editCollections }),
+    });
+    if (!res.ok) throw new Error("save failed");
+    const data = await res.json();
+    configData = data.config;
+    configPath = data.configPath;
+    closeSettings();
+    await loadProjects();
+  } catch (e) {
+    alert("Failed to save settings");
+  }
+});
+
 // ===== Init =====
-loadProjects();
+(async () => {
+  await loadConfig();
+  await loadProjects();
+})();
 </script>
 </body>
 </html>
