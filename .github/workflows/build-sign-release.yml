@@ -1,0 +1,92 @@
+name: Build, Sign & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-sign-release:
+    runs-on: self-hosted
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version
+        id: version
+        run: echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Unlock keychain
+        run: |
+          security unlock-keychain -p "${{ secrets.KEYCHAIN_PASSWORD }}" \
+            ~/Library/Keychains/build.keychain-db
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "${{ secrets.KEYCHAIN_PASSWORD }}" \
+            ~/Library/Keychains/build.keychain-db
+          security list-keychains -d user -s \
+            ~/Library/Keychains/build.keychain-db
+
+      - name: Install create-dmg
+        run: brew install create-dmg 2>/dev/null || true
+
+      - name: Build signed app + DMG
+        run: |
+          SIGN_IDENTITY="${{ secrets.DEVELOPER_ID_APPLICATION }}" \
+          CREATE_DMG=1 \
+          DMG_NAME="Kao-${{ steps.version.outputs.version }}" \
+          ./app/build.sh
+
+      - name: Verify signature
+        run: codesign --verify --verbose=2 "app/build/Kao.app"
+
+      - name: Build signed pkg
+        run: |
+          mkdir -p dist
+          pkgbuild \
+            --root "app/build/Kao.app" \
+            --identifier "com.stuffbucket.kao" \
+            --version "${{ steps.version.outputs.version }}" \
+            --install-location "/Applications/Kao.app" \
+            --sign "${{ secrets.DEVELOPER_ID_INSTALLER }}" \
+            "dist/Kao-${{ steps.version.outputs.version }}.pkg"
+
+      - name: Notarize DMG
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit \
+            "dist/Kao-${{ steps.version.outputs.version }}.dmg" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+      - name: Staple DMG
+        run: xcrun stapler staple "dist/Kao-${{ steps.version.outputs.version }}.dmg"
+
+      - name: Notarize PKG
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit \
+            "dist/Kao-${{ steps.version.outputs.version }}.pkg" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+      - name: Staple PKG
+        run: xcrun stapler staple "dist/Kao-${{ steps.version.outputs.version }}.pkg"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Kao-${{ steps.version.outputs.version }}.dmg
+            dist/Kao-${{ steps.version.outputs.version }}.pkg
+          generate_release_notes: true

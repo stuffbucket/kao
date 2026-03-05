@@ -1,0 +1,7 @@
+.DS_Store
+*.swp
+*.swo
+*~
+app/build/
+dist/
+checksums.txt

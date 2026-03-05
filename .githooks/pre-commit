@@ -1,0 +1,91 @@
+#!/bin/bash
+# Pre-commit hook: code quality checks for kao
+set -euo pipefail
+
+echo "pre-commit: running checks..."
+
+FAILED=0
+
+# ---------------------------------------------------------------------------
+# 1. Swift compilation check (staged .swift files only)
+# ---------------------------------------------------------------------------
+SWIFT_FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.swift')
+if [ -n "$SWIFT_FILES" ]; then
+    echo "  Checking Swift compilation..."
+    SDK_PATH=$(xcrun --show-sdk-path)
+    if ! swiftc -typecheck \
+        -target arm64-apple-macosx12.0 \
+        -sdk "$SDK_PATH" \
+        -framework Cocoa \
+        -framework UserNotifications \
+        $SWIFT_FILES 2>&1; then
+        echo "  FAIL: Swift compilation errors"
+        FAILED=1
+    else
+        echo "  OK: Swift compiles"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 2. Shell script lint (staged .sh files only)
+# ---------------------------------------------------------------------------
+SH_FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.sh')
+if [ -n "$SH_FILES" ]; then
+    if command -v shellcheck &>/dev/null; then
+        echo "  Checking shell scripts..."
+        for f in $SH_FILES; do
+            if ! shellcheck -S warning "$f"; then
+                FAILED=1
+            fi
+        done
+        [ "$FAILED" -eq 0 ] && echo "  OK: shellcheck passed"
+    else
+        echo "  SKIP: shellcheck not installed (brew install shellcheck)"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 3. Plist validation (staged .plist files only)
+# ---------------------------------------------------------------------------
+PLIST_FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.plist')
+if [ -n "$PLIST_FILES" ]; then
+    echo "  Checking plists..."
+    for f in $PLIST_FILES; do
+        if ! plutil -lint "$f"; then
+            echo "  FAIL: $f is not valid plist"
+            FAILED=1
+        fi
+    done
+    [ "$FAILED" -eq 0 ] && echo "  OK: plists valid"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Whitespace / trailing newline
+# ---------------------------------------------------------------------------
+if git diff --cached --check 2>/dev/null; then
+    true
+else
+    echo "  WARN: whitespace issues detected (git diff --cached --check)"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. No secrets or keys in staged files
+#    Exclude: docs, CI workflows, license files, and git hooks themselves
+# ---------------------------------------------------------------------------
+SECRET_HITS=$(git diff --cached -U0 -- \
+    ':!*.md' ':!*.yml' ':!THIRD_PARTY*' ':!LICENSE' ':!.githooks/*' \
+    | grep -iE '(PRIVATE.KEY|secret|password|token)' || true)
+if [ -n "$SECRET_HITS" ]; then
+    echo "  WARN: possible secret/key in staged diff — review before pushing"
+fi
+
+# ---------------------------------------------------------------------------
+# Result
+# ---------------------------------------------------------------------------
+if [ "$FAILED" -ne 0 ]; then
+    echo ""
+    echo "pre-commit: FAILED — fix errors above before committing"
+    exit 1
+fi
+
+echo "pre-commit: all checks passed"
