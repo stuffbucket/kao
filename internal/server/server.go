@@ -16,8 +16,8 @@ import (
 	"github.com/stuffbucket/kao/internal/projects"
 )
 
-// Start launches the HTTP server. webFS is the embedded web/public filesystem.
-func Start(webFS fs.FS, ready chan<- string) {
+// NewMux creates the HTTP handler with all routes. Exported for testing.
+func NewMux(webFS fs.FS) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +100,13 @@ func Start(webFS fs.FS, ready chan<- string) {
 		w.Header().Set("Content-Type", ct)
 		w.Write(data)
 	})
+
+	return mux
+}
+
+// Start launches the HTTP server. webFS is the embedded web/public filesystem.
+func Start(webFS fs.FS, ready chan<- string) {
+	mux := NewMux(webFS)
 
 	cfg := config.Get()
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)

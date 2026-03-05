@@ -2,11 +2,28 @@ name: Build, Sign & Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./internal/...
+
   build-sign-release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: self-hosted
     permissions:
       contents: write
@@ -30,26 +47,21 @@ jobs:
       - name: Install create-dmg
         run: brew install create-dmg 2>/dev/null || true
 
-      - name: Build signed app + DMG
-        run: |
-          SIGN_IDENTITY="${{ secrets.DEVELOPER_ID_APPLICATION }}" \
-          CREATE_DMG=1 \
-          DMG_NAME="Kao-${{ steps.version.outputs.version }}" \
-          ./app/build.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build and sign
+        run: make sign
 
       - name: Verify signature
-        run: codesign --verify --verbose=2 "app/build/Kao.app"
+        run: codesign --verify --verbose=2 "dist/Kao.app"
+
+      - name: Build DMG
+        run: make dmg
 
       - name: Build signed pkg
-        run: |
-          mkdir -p dist
-          pkgbuild \
-            --root "app/build/Kao.app" \
-            --identifier "com.stuffbucket.kao" \
-            --version "${{ steps.version.outputs.version }}" \
-            --install-location "/Applications/Kao.app" \
-            --sign "${{ secrets.DEVELOPER_ID_INSTALLER }}" \
-            "dist/Kao-${{ steps.version.outputs.version }}.pkg"
+        run: make pkg
 
       - name: Notarize DMG
         env:

@@ -57,7 +57,9 @@ func merge(base, over Config) Config {
 
 // Load reads config from disk, creating defaults on first run.
 func Load() (Config, error) {
-	cfgPath = filepath.Join(dir(), "config.json")
+	if cfgPath == "" {
+		cfgPath = filepath.Join(dir(), "config.json")
+	}
 
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -119,4 +121,9 @@ func Get() Config {
 // Path returns the config file path.
 func Path() string {
 	return cfgPath
+}
+
+// TestSetPath overrides the config file path (for testing only).
+func TestSetPath(p string) {
+	cfgPath = p
 }

@@ -3,7 +3,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 APP_NAME := Kao
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo "dev")
 BINARY   := kao
 
 # Signing identities (auto-detected from keychain)
@@ -13,7 +13,7 @@ APP_SIGN_ID ?= $(shell \
 PKG_SIGN_ID ?= $(shell security find-identity -v | grep -o '"Developer ID Installer:[^"]*"' | \
 	head -1 | tr -d '"')
 
-.PHONY: help setup lint build run sign dmg pkg install uninstall release clean
+.PHONY: help setup lint test build run sign dmg pkg install uninstall release clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -27,6 +27,9 @@ setup: ## First-time setup (git hooks + go deps)
 
 lint: ## Run code quality checks
 	@./.githooks/pre-commit
+
+test: ## Run tests with race detector
+	@go test -race -count=1 ./internal/...
 
 build: ## Build the Go binary
 	@echo "Building $(BINARY)..."

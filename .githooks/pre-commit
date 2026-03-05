@@ -24,6 +24,12 @@ if [ -n "$GO_FILES" ]; then
     else
         echo "  OK: go build passed"
     fi
+    if ! go test -race -count=1 ./internal/... 2>&1; then
+        echo "  FAIL: tests failed"
+        FAILED=1
+    else
+        echo "  OK: tests passed"
+    fi
 fi
 
 # ---------------------------------------------------------------------------
