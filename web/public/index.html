@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kao</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<div class="app">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="sidebar-logo">
+      <span class="kao-face">（＾‿＾）</span>
+      <span>Kao</span>
+    </div>
+    <input type="text" class="sidebar-search" id="search" placeholder="Search projects…">
+    <ul class="sidebar-nav">
+      <li class="active" data-filter="all">
+        <span class="icon">⏱</span> Recents
+      </li>
+      <li data-filter="git">
+        <span class="icon">⎇</span> Git Repos
+      </li>
+      <li data-filter="all-projects">
+        <span class="icon">☰</span> All Projects
+      </li>
+    </ul>
+    <div class="sidebar-section">Collections</div>
+    <ul class="sidebar-collections" id="sidebar-collections"></ul>
+  </aside>
+
+  <!-- Main -->
+  <div class="main">
+    <div class="topbar">
+      <span class="topbar-title" id="topbar-title">Recents</span>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-tabs">
+        <div class="topbar-tab active" data-sort="recent">Last modified</div>
+        <div class="topbar-tab" data-sort="alpha">A–Z</div>
+      </div>
+      <div class="view-toggle">
+        <button class="active" id="btn-grid" title="Grid view">⊞</button>
+        <button id="btn-list" title="List view">☰</button>
+      </div>
+    </div>
+
+    <div class="content" id="content">
+      <div class="empty-state" id="empty">
+        <div class="face">（•＿•）</div>
+        <div class="msg">Loading projects…</div>
+      </div>
+      <div id="grid-section" style="display:none;">
+        <div class="section-title" id="section-label">Projects</div>
+        <div class="card-grid" id="card-grid"></div>
+        <div class="list-view" id="list-view"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===== State =====
+let allProjects = [];
+let allCollections = [];
+let filter      = "all";       // all | git | root:<path>
+let sortMode    = "recent";    // recent | alpha
+let viewMode    = "grid";      // grid | list
+let searchQuery = "";
+
+// ===== Color palette for language dots / card thumb backgrounds =====
+const LANG_COLORS = {
+  Swift:      "#f05138",
+  TypeScript: "#3178c6",
+  JavaScript: "#f7df1e",
+  Python:     "#3776ab",
+  Rust:       "#dea584",
+  Go:         "#00add8",
+  Ruby:       "#cc342d",
+  Java:       "#b07219",
+  Kotlin:     "#a97bff",
+  C:          "#555555",
+  "C++":      "#f34b7d",
+  "C#":       "#239120",
+  Zig:        "#f7a41d",
+  Lua:        "#000080",
+  Shell:      "#89e051",
+  Make:       "#427819",
+};
+
+const KAO_FACES = [
+  "（＾‿＾）","（＾ᴗ＾；）","（＾▽＾）","（•＿•）","（⊙o⊙）","（￣＿￣）",
+  "（´･＿･）","（；﹏；）","（＞﹏＜）","（～﹏～）","（¬‿¬）","（｀︿´）",
+];
+
+function stableHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+function faceFor(name) {
+  return KAO_FACES[stableHash(name) % KAO_FACES.length];
+}
+
+function colorFor(lang) {
+  return LANG_COLORS[lang] || "#888";
+}
+
+function bgGradient(name) {
+  const h = stableHash(name) % 360;
+  return `linear-gradient(135deg, hsl(${h},30%,22%), hsl(${(h+40)%360},25%,18%))`;
+}
+
+// ===== Fetching =====
+async function loadProjects() {
+  try {
+    const res = await fetch("/api/projects");
+    const data = await res.json();
+    allProjects = data.projects;
+    allCollections = data.collections;
+    renderSidebarCollections();
+    render();
+  } catch (e) {
+    document.getElementById("empty").innerHTML = `
+      <div class="face">（＞﹏＜）</div>
+      <div class="msg">Failed to load projects</div>
+    `;
+  }
+}
+
+// ===== Filtering & Sorting =====
+function filtered() {
+  let list = allProjects;
+  if (filter === "git") {
+    list = list.filter(p => p.hasGit);
+  } else if (filter.startsWith("collection:")) {
+    const col = filter.slice(11);
+    list = list.filter(p => p.path.startsWith(col + "/"));
+  }
+  if (searchQuery) {
+    const q = searchQuery.toLowerCase();
+    list = list.filter(p =>
+      p.name.toLowerCase().includes(q) ||
+      (p.language && p.language.toLowerCase().includes(q))
+    );
+  }
+  if (sortMode === "alpha") {
+    list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return list;
+}
+
+// ===== Rendering =====
+function render() {
+  const projects = filtered();
+  const gridEl = document.getElementById("card-grid");
+  const listEl = document.getElementById("list-view");
+  const emptyEl = document.getElementById("empty");
+  const sectionEl = document.getElementById("grid-section");
+  const labelEl = document.getElementById("section-label");
+
+  if (projects.length === 0) {
+    emptyEl.style.display = "flex";
+    sectionEl.style.display = "none";
+    emptyEl.innerHTML = `
+      <div class="face">（～﹏～）</div>
+      <div class="msg">No projects found</div>
+    `;
+    return;
+  }
+
+  emptyEl.style.display = "none";
+  sectionEl.style.display = "block";
+  labelEl.textContent = `${projects.length} project${projects.length !== 1 ? "s" : ""}`;
+
+  // Grid
+  gridEl.innerHTML = projects.map(p => `
+    <div class="card" data-path="${esc(p.path)}" title="${esc(p.path)}">
+      <div class="card-thumb" style="background:${bgGradient(p.name)}">
+        <div class="face">${faceFor(p.name)}</div>
+      </div>
+      <div class="card-info">
+        ${p.language ? `<span class="card-lang-dot" style="background:${colorFor(p.language)}"></span>` : ""}
+        <div class="card-meta">
+          <div class="card-name">${esc(p.name)}</div>
+          <div class="card-detail">${p.language || ""} · ${p.modifiedAgo}</div>
+        </div>
+        ${p.hasGit ? `<span class="card-git">⎇</span>` : ""}
+      </div>
+    </div>
+  `).join("");
+
+  // List
+  listEl.innerHTML = projects.map(p => `
+    <div class="list-row" data-path="${esc(p.path)}" title="${esc(p.path)}">
+      <div class="list-face">${faceFor(p.name)}</div>
+      <div class="list-name">${esc(p.name)}</div>
+      <div class="list-lang">${p.language || ""}</div>
+      <div class="list-time">${p.modifiedAgo}</div>
+    </div>
+  `).join("");
+
+  // Toggle grid/list visibility
+  gridEl.classList.toggle("hidden", viewMode === "list");
+  listEl.classList.toggle("active", viewMode === "list");
+}
+
+function esc(s) {
+  const d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// ===== Sidebar roots =====
+function renderSidebarCollections() {
+  const el = document.getElementById("sidebar-collections");
+  el.innerHTML = allCollections.map(c => {
+    const name = c.split("/").filter(Boolean).pop() || c;
+    return `<li data-collection="${esc(c)}"><span class="icon">📁</span> ${esc(name)}</li>`;
+  }).join("");
+}
+
+// ===== Events =====
+
+// Sidebar nav
+document.querySelector(".sidebar-nav").addEventListener("click", e => {
+  const li = e.target.closest("li[data-filter]");
+  if (!li) return;
+  document.querySelectorAll(".sidebar-nav li, .sidebar-collections li").forEach(l => l.classList.remove("active"));
+  li.classList.add("active");
+  filter = li.dataset.filter === "all-projects" ? "all" : li.dataset.filter;
+  document.getElementById("topbar-title").textContent = li.textContent.trim();
+  render();
+});
+
+// Sidebar collections
+document.getElementById("sidebar-collections").addEventListener("click", e => {
+  const li = e.target.closest("li[data-collection]");
+  if (!li) return;
+  document.querySelectorAll(".sidebar-nav li, .sidebar-collections li").forEach(l => l.classList.remove("active"));
+  li.classList.add("active");
+  filter = "collection:" + li.dataset.collection;
+  document.getElementById("topbar-title").textContent = li.textContent.trim();
+  render();
+});
+
+// Sort tabs
+document.querySelector(".topbar-tabs").addEventListener("click", e => {
+  const tab = e.target.closest("[data-sort]");
+  if (!tab) return;
+  document.querySelectorAll(".topbar-tab").forEach(t => t.classList.remove("active"));
+  tab.classList.add("active");
+  sortMode = tab.dataset.sort;
+  render();
+});
+
+// View toggle
+document.getElementById("btn-grid").addEventListener("click", () => {
+  viewMode = "grid";
+  document.getElementById("btn-grid").classList.add("active");
+  document.getElementById("btn-list").classList.remove("active");
+  render();
+});
+document.getElementById("btn-list").addEventListener("click", () => {
+  viewMode = "list";
+  document.getElementById("btn-list").classList.add("active");
+  document.getElementById("btn-grid").classList.remove("active");
+  render();
+});
+
+// Search
+document.getElementById("search").addEventListener("input", e => {
+  searchQuery = e.target.value;
+  render();
+});
+
+// Card click → copy path to clipboard
+document.getElementById("content").addEventListener("click", e => {
+  const card = e.target.closest("[data-path]");
+  if (!card) return;
+  const path = card.dataset.path;
+  navigator.clipboard.writeText(path).catch(() => {});
+});
+
+// ===== Init =====
+loadProjects();
+</script>
+</body>
+</html>

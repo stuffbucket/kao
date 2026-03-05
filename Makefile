@@ -4,6 +4,7 @@ SHELL := /bin/bash
 
 APP_NAME := Kao
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+BINARY   := kao
 
 # Signing identities (auto-detected from keychain)
 APP_SIGN_ID ?= $(shell \
@@ -12,50 +13,81 @@ APP_SIGN_ID ?= $(shell \
 PKG_SIGN_ID ?= $(shell security find-identity -v | grep -o '"Developer ID Installer:[^"]*"' | \
 	head -1 | tr -d '"')
 
-.PHONY: help setup lint build sign dmg pkg install uninstall release clean
+.PHONY: help setup lint build run sign dmg pkg install uninstall release clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-setup: ## First-time setup (git hooks)
+setup: ## First-time setup (git hooks + go deps)
 	@echo "Setting up development environment..."
 	@git config core.hooksPath .githooks
 	@chmod +x .githooks/*
-	@echo "Done — pre-commit hook active"
+	@go mod tidy
+	@echo "Done — pre-commit hook active, Go deps installed"
 
 lint: ## Run code quality checks
 	@./.githooks/pre-commit
 
-build: ## Build the macOS app
-	@./app/build.sh
+build: ## Build the Go binary
+	@echo "Building $(BINARY)..."
+	@go build -ldflags="-s -w -X main.version=$(VERSION)" -o dist/$(BINARY) .
+	@echo "Built: dist/$(BINARY)"
 
-sign: ## Build signed app
+run: build ## Build and run
+	@dist/$(BINARY)
+
+sign: build ## Build signed macOS app bundle
 	@test -n "$(APP_SIGN_ID)" || { echo "No Developer ID Application certificate found in keychain"; exit 1; }
+	@echo "Creating app bundle..."
+	@mkdir -p "dist/$(APP_NAME).app/Contents/MacOS"
+	@mkdir -p "dist/$(APP_NAME).app/Contents/Resources"
+	@cp dist/$(BINARY) "dist/$(APP_NAME).app/Contents/MacOS/$(BINARY)"
+	@cp app/Info.plist "dist/$(APP_NAME).app/Contents/Info.plist"
+	@test -f app/app.icns && cp app/app.icns "dist/$(APP_NAME).app/Contents/Resources/" || true
 	@echo "Signing with: $(APP_SIGN_ID)"
-	@SIGN_IDENTITY="$(APP_SIGN_ID)" ./app/build.sh
+	@codesign --force --deep --sign "$(APP_SIGN_ID)" \
+		--entitlements app/app.entitlements \
+		--options runtime \
+		"dist/$(APP_NAME).app"
+	@echo "Signed: dist/$(APP_NAME).app"
 
 dmg: sign ## Build signed DMG
-	@SIGN_IDENTITY="$(APP_SIGN_ID)" CREATE_DMG=1 DMG_NAME="Kao-$(VERSION)" ./app/build.sh
-	@echo ""
-	@echo "DMG ready: dist/Kao-$(VERSION).dmg"
+	@echo "Creating DMG..."
+	@if command -v create-dmg &>/dev/null; then \
+		create-dmg \
+			--volname "$(APP_NAME)" \
+			--window-pos 200 120 \
+			--window-size 600 400 \
+			--icon-size 100 \
+			--icon "$(APP_NAME).app" 150 190 \
+			--app-drop-link 450 190 \
+			"dist/$(APP_NAME)-$(VERSION).dmg" \
+			"dist/$(APP_NAME).app"; \
+	else \
+		hdiutil create -volname "$(APP_NAME)" -srcfolder "dist/$(APP_NAME).app" \
+			-ov -format UDZO "dist/$(APP_NAME)-$(VERSION).dmg"; \
+	fi
+	@echo "DMG ready: dist/$(APP_NAME)-$(VERSION).dmg"
 
 pkg: sign ## Build signed pkg installer
 	@test -n "$(PKG_SIGN_ID)" || { echo "No Developer ID Installer certificate found in keychain"; exit 1; }
 	@echo "Creating pkg with: $(PKG_SIGN_ID)"
-	@mkdir -p dist
 	@pkgbuild \
-		--root "app/build/$(APP_NAME).app" \
+		--root "dist/$(APP_NAME).app" \
 		--identifier "com.stuffbucket.kao" \
 		--version "$(VERSION)" \
 		--install-location "/Applications/$(APP_NAME).app" \
 		--sign "$(PKG_SIGN_ID)" \
-		"dist/Kao-$(VERSION).pkg"
-	@echo ""
-	@echo "PKG ready: dist/Kao-$(VERSION).pkg"
+		"dist/$(APP_NAME)-$(VERSION).pkg"
+	@echo "PKG ready: dist/$(APP_NAME)-$(VERSION).pkg"
 
 install: build ## Build and install to /Applications
+	@echo "Creating app bundle..."
+	@mkdir -p "dist/$(APP_NAME).app/Contents/MacOS"
+	@cp dist/$(BINARY) "dist/$(APP_NAME).app/Contents/MacOS/$(BINARY)"
+	@cp app/Info.plist "dist/$(APP_NAME).app/Contents/Info.plist"
 	@echo "Installing to /Applications..."
-	@cp -R 'app/build/$(APP_NAME).app' /Applications/
+	@cp -R "dist/$(APP_NAME).app" /Applications/
 	@echo "Installed to /Applications"
 
 uninstall: ## Remove from /Applications
@@ -67,10 +99,17 @@ release: ## Create a release (push a tag: make release TAG=v0.1.0)
 	@echo "Creating release $(TAG)..."
 	@git tag -a $(TAG) -m "Release $(TAG)" 2>/dev/null || true
 	@git push origin $(TAG)
-	@echo ""
-	@echo "Tag $(TAG) pushed. The self-hosted runner will build, sign, notarize, and publish the release."
+	@echo "Tag $(TAG) pushed — CI will build, sign, notarize, and publish."
+
+build-all: ## Cross-compile for all platforms
+	@echo "Building for all platforms..."
+	@GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o dist/$(BINARY)-darwin-arm64 .
+	@GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w" -o dist/$(BINARY)-darwin-amd64 .
+	@GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o dist/$(BINARY)-linux-amd64 .
+	@GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o dist/$(BINARY)-windows-amd64.exe .
+	@echo "Built all targets in dist/"
 
 clean: ## Clean build artifacts
-	@rm -rf app/build dist
+	@rm -rf dist
 	@rm -f checksums.txt
 	@echo "Cleaned"

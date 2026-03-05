@@ -7,22 +7,22 @@ echo "pre-commit: running checks..."
 FAILED=0
 
 # ---------------------------------------------------------------------------
-# 1. Swift compilation check (staged .swift files only)
+# 1. Go vet + build check
 # ---------------------------------------------------------------------------
-SWIFT_FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.swift')
-if [ -n "$SWIFT_FILES" ]; then
-    echo "  Checking Swift compilation..."
-    SDK_PATH=$(xcrun --show-sdk-path)
-    if ! swiftc -typecheck \
-        -target arm64-apple-macosx12.0 \
-        -sdk "$SDK_PATH" \
-        -framework Cocoa \
-        -framework UserNotifications \
-        $SWIFT_FILES 2>&1; then
-        echo "  FAIL: Swift compilation errors"
+GO_FILES=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+if [ -n "$GO_FILES" ]; then
+    echo "  Checking Go code..."
+    if ! go vet ./... 2>&1; then
+        echo "  FAIL: go vet errors"
         FAILED=1
     else
-        echo "  OK: Swift compiles"
+        echo "  OK: go vet passed"
+    fi
+    if ! go build ./... 2>&1; then
+        echo "  FAIL: go build errors"
+        FAILED=1
+    else
+        echo "  OK: go build passed"
     fi
 fi
 
