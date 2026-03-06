@@ -2,8 +2,11 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -15,6 +18,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/yuin/goldmark"
 	highlighting "github.com/yuin/goldmark-highlighting/v2"
@@ -311,7 +315,48 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			http.Error(w, "not an image", http.StatusBadRequest)
 			return
 		}
-		http.ServeFile(w, r, full)
+
+		// Try local file first
+		if _, err := os.Stat(full); err == nil {
+			http.ServeFile(w, r, full)
+			return
+		}
+
+		// Try cached remote image
+		cacheKey := cacheKeyFor(projPath, imgPath)
+		cachePath := filepath.Join(imageCacheDir(), cacheKey+filepath.Ext(imgPath))
+		if data, err := os.ReadFile(cachePath); err == nil {
+			w.Header().Set("Content-Type", ct)
+			w.Write(data)
+			return
+		}
+
+		// Fetch from remote if project has a git remote
+		gi := projects.ReadGitInfo(projPath)
+		if gi == nil || len(gi.Remotes) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		branch := gi.Branch
+		if branch == "" {
+			branch = "main"
+		}
+		rawURL := buildRawImageURL(gi.Remotes[0].URL, branch, imgPath)
+		if rawURL == "" {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := fetchRemoteImage(rawURL)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		// Cache for next time
+		_ = os.MkdirAll(filepath.Dir(cachePath), 0o755)
+		_ = os.WriteFile(cachePath, data, 0o644)
+
+		w.Header().Set("Content-Type", ct)
+		w.Write(data)
 	})
 
 	mux.HandleFunc("GET /api/kaomoji", func(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +471,85 @@ func Start(webFS fs.FS, ready chan<- string) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func imageCacheDir() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "kao", "images")
+}
+
+func cacheKeyFor(project, imgPath string) string {
+	h := sha256.Sum256([]byte(project + "\x00" + imgPath))
+	return hex.EncodeToString(h[:16])
+}
+
+// buildRawImageURL converts a git remote URL to a raw content URL for fetching images.
+// Supports github.com, gitlab.com, and bitbucket.org.
+func buildRawImageURL(remoteURL, branch, path string) string {
+	host, user := parseRemoteURL(remoteURL)
+	if host == "" || user == "" {
+		return ""
+	}
+	// Extract repo name
+	var repo string
+	raw := remoteURL
+	if strings.Contains(raw, "@") && strings.Contains(raw, ":") {
+		at := strings.Index(raw, "@")
+		colon := strings.Index(raw[at:], ":") + at
+		p := raw[colon+1:]
+		p = strings.TrimSuffix(p, ".git")
+		if idx := strings.Index(p, "/"); idx >= 0 {
+			repo = p[idx+1:]
+		}
+	} else {
+		raw = strings.TrimPrefix(raw, "https://")
+		raw = strings.TrimPrefix(raw, "http://")
+		parts := strings.SplitN(raw, "/", 4)
+		if len(parts) >= 3 {
+			repo = strings.TrimSuffix(parts[2], ".git")
+		}
+	}
+	if repo == "" {
+		return ""
+	}
+
+	path = strings.TrimPrefix(path, "/")
+
+	switch {
+	case strings.Contains(host, "github.com"):
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", user, repo, branch, path)
+	case strings.Contains(host, "gitlab.com"):
+		return fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/%s/%s", user, repo, branch, path)
+	case strings.Contains(host, "bitbucket.org"):
+		return fmt.Sprintf("https://bitbucket.org/%s/%s/raw/%s/%s", user, repo, branch, path)
+	default:
+		return ""
+	}
+}
+
+var remoteImageClient = &http.Client{
+	Timeout: 10 * time.Second,
+}
+
+const maxRemoteImageSize = 10 << 20 // 10 MB
+
+func fetchRemoteImage(url string) ([]byte, error) {
+	resp, err := remoteImageClient.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	ct := resp.Header.Get("Content-Type")
+	if !strings.HasPrefix(ct, "image/") {
+		return nil, fmt.Errorf("not an image: %s", ct)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxRemoteImageSize))
 }
 
 func isPathAllowed(p string, collections []string) bool {

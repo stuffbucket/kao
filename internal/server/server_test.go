@@ -478,3 +478,50 @@ func TestAPIProjectsImagePathTraversal(t *testing.T) {
 		t.Error("non-image file should be rejected")
 	}
 }
+
+func TestBuildRawImageURL(t *testing.T) {
+	tests := []struct {
+		remote string
+		branch string
+		path   string
+		want   string
+	}{
+		{
+			"git@github.com:user/repo.git", "main", "docs/screenshot.png",
+			"https://raw.githubusercontent.com/user/repo/main/docs/screenshot.png",
+		},
+		{
+			"https://github.com/org/project.git", "develop", "images/logo.svg",
+			"https://raw.githubusercontent.com/org/project/develop/images/logo.svg",
+		},
+		{
+			"git@gitlab.com:team/proj.git", "main", "img/demo.png",
+			"https://gitlab.com/team/proj/-/raw/main/img/demo.png",
+		},
+		{
+			"https://bitbucket.org/user/repo.git", "master", "docs/arch.png",
+			"https://bitbucket.org/user/repo/raw/master/docs/arch.png",
+		},
+		{"git@private.host:user/repo.git", "main", "img.png", ""},
+		{"", "main", "img.png", ""},
+	}
+	for _, tt := range tests {
+		got := buildRawImageURL(tt.remote, tt.branch, tt.path)
+		if got != tt.want {
+			t.Errorf("buildRawImageURL(%q, %q, %q) = %q, want %q",
+				tt.remote, tt.branch, tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestCacheKeyDeterministic(t *testing.T) {
+	k1 := cacheKeyFor("/projects/foo", "docs/img.png")
+	k2 := cacheKeyFor("/projects/foo", "docs/img.png")
+	if k1 != k2 {
+		t.Errorf("cacheKeyFor not deterministic: %q != %q", k1, k2)
+	}
+	k3 := cacheKeyFor("/projects/bar", "docs/img.png")
+	if k1 == k3 {
+		t.Error("different projects should produce different cache keys")
+	}
+}
