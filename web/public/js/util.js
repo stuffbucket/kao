@@ -42,7 +42,7 @@ export const LANG_COLORS = {
 };
 
 const KAO_FACES = [
-  "\uFF08\uFF3E\u203F\uFF3E\uFF09","\uFF08\uFF3E\u1D57\uFF3E\uFF1B\uFF09",
+  "\uFF08\uFF3E\u203F\uFF3E\uFF09","\uFF08\uFF3E\u1D17\uFF3E\uFF1B\uFF09",
   "\uFF08\uFF3E\u25BD\uFF3E\uFF09","\uFF08\u2022\uFF3F\u2022\uFF09",
   "\uFF08\u2299o\u2299\uFF09","\uFF08\uFFE3\uFF3F\uFFE3\uFF09",
   "\uFF08\u00B4\uFF65\uFF3F\uFF65\uFF09","\uFF08\uFF1B\uFE4F\uFF1B\uFF09",
@@ -66,7 +66,9 @@ export function colorFor(lang) {
 
 export function bgGradient(name) {
   const h = stableHash(name) % 360;
-  return `linear-gradient(135deg, hsl(${h},45%,88%), hsl(${(h+40)%360},40%,82%))`;
+  const h2 = (h + 30) % 360;
+  const h3 = (h + 60) % 360;
+  return `linear-gradient(135deg, hsl(${h},42%,90%) 0%, hsl(${h2},38%,85%) 50%, hsl(${h3},35%,80%) 100%)`;
 }
 
 export function esc(s) {

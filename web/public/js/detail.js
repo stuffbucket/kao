@@ -1,6 +1,6 @@
 // ===== Project detail view (VS Code-like) =====
 
-import { fetchTree, fetchReadme, fetchFile } from "./state.js";
+import { fetchTree, fetchReadme, fetchFile, nav, navPush, navBack, navForward, onNav } from "./state.js";
 import { faceFor, colorFor, esc, fileIcon } from "./util.js";
 
 const CHEVRON = `<svg class="pd-tree-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>`;
@@ -12,9 +12,28 @@ let activeTabId = null;
 // ===== Navigation =====
 
 export function openProject(project) {
+  navPush({ type: "project", project });
+  openProjectInternal(project);
+  updateNavButtons();
+}
+
+function openProjectInternal(project) {
   currentProject = project;
-  document.querySelector(".app").style.display = "none";
-  document.getElementById("project-detail").style.display = "flex";
+  openTabs = [];
+  activeTabId = null;
+  const app = document.querySelector(".app");
+  const pd = document.getElementById("project-detail");
+
+  app.style.display = "none";
+  pd.style.display = "flex";
+  pd.style.opacity = "0";
+  pd.style.transform = "scale(0.98) translateY(6px)";
+  // Force reflow then animate in
+  pd.offsetHeight;
+  pd.style.transition = "opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)";
+  pd.style.opacity = "1";
+  pd.style.transform = "scale(1) translateY(0)";
+
   document.getElementById("pd-sidebar-title").textContent = project.name.toUpperCase();
   document.getElementById("pd-status-lang").textContent = project.language || "";
   document.getElementById("pd-status-branch").textContent = project.git?.branch || (project.hasGit ? "main" : "");
@@ -30,11 +49,22 @@ export function openProject(project) {
 }
 
 export function closeDetail() {
-  document.getElementById("project-detail").style.display = "none";
-  document.querySelector(".app").style.display = "flex";
-  currentProject = null;
-  openTabs = [];
-  activeTabId = null;
+  const pd = document.getElementById("project-detail");
+  const app = document.querySelector(".app");
+
+  pd.style.transition = "opacity 0.2s ease, transform 0.2s ease";
+  pd.style.opacity = "0";
+  pd.style.transform = "scale(0.98) translateY(6px)";
+
+  setTimeout(() => {
+    pd.style.display = "none";
+    pd.style.transition = "";
+    pd.style.transform = "";
+    app.style.display = "flex";
+    currentProject = null;
+    openTabs = [];
+    activeTabId = null;
+  }, 200);
 }
 
 // ===== Tabs =====
@@ -69,10 +99,7 @@ function closeTab(tabId) {
 }
 
 function renderTabs() {
-  const bar = document.getElementById("pd-tabbar");
-  const home = `<button class="pd-tab-home" id="pd-tab-home" title="Home">
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.4L1 7v7.5a.5.5 0 00.5.5H6v-4h4v4h4.5a.5.5 0 00.5-.5V7L8 1.4z"/></svg>
-  </button>`;
+  const bar = document.getElementById("pd-tabs");
   const tabs = openTabs.map(t => {
     const active = t.id === activeTabId ? " active" : "";
     return `
@@ -82,7 +109,7 @@ function renderTabs() {
         <button class="pd-tab-close" data-tab-close="${esc(t.id)}" title="Close">&times;</button>
       </div>`;
   }).join("");
-  bar.innerHTML = home + tabs;
+  bar.innerHTML = tabs;
 }
 
 // ===== Welcome content =====
@@ -216,11 +243,13 @@ function makeTreeNode(entry, parentPath, depth) {
 }
 
 function openFileTab(filePath, fileName) {
+  navPush({ type: "file", filePath, fileName, project: currentProject });
   const tabId = "file:" + filePath;
   if (!openTabs.find(t => t.id === tabId)) {
     openTabs.push({ id: tabId, label: fileName, filePath });
   }
   activateTab(tabId);
+  updateNavButtons();
 }
 
 async function renderFileTab(tab) {
@@ -266,21 +295,33 @@ async function toggleTreeDir(node, dirPath, depth) {
   } catch (_) {}
 }
 
+// ===== Nav button state =====
+
+export function updateNavButtons() {
+  const backBtn = document.getElementById("pd-nav-back");
+  const fwdBtn = document.getElementById("pd-nav-forward");
+  if (backBtn) backBtn.disabled = nav.index <= 0;
+  if (fwdBtn) fwdBtn.disabled = nav.index >= nav.stack.length - 1;
+}
+
 // ===== Event Wiring =====
 
 export function initDetail() {
-  // Back button in activity bar
-  document.getElementById("pd-btn-back").addEventListener("click", closeDetail);
+  // Nav chevrons on tabbar
+  document.getElementById("pd-nav-back").addEventListener("click", () => {
+    if (!navBack()) closeDetail();
+  });
+  document.getElementById("pd-nav-forward").addEventListener("click", () => {
+    navForward();
+  });
 
   // Escape key
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && currentProject) closeDetail();
   });
 
-  // Tab bar: home, activate, close
-  document.getElementById("pd-tabbar").addEventListener("click", e => {
-    // Home button in tab bar
-    if (e.target.closest("#pd-tab-home")) { closeDetail(); return; }
+  // Tab bar: activate, close
+  document.getElementById("pd-tabs").addEventListener("click", e => {
     const closeBtn = e.target.closest("[data-tab-close]");
     if (closeBtn) {
       e.stopPropagation();
@@ -292,7 +333,7 @@ export function initDetail() {
   });
 
   // Middle-click to close tab
-  document.getElementById("pd-tabbar").addEventListener("auxclick", e => {
+  document.getElementById("pd-tabs").addEventListener("auxclick", e => {
     if (e.button !== 1) return;
     const tab = e.target.closest("[data-tab-id]");
     if (tab) closeTab(tab.dataset.tabId);
@@ -339,5 +380,69 @@ export function initDetail() {
       source.style.display = "none";
       toggle.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 1.5l3 3L5 14H2v-3z"/><path d="M9.5 3.5l3 3"/></svg> Edit`;
     }
+  });
+
+  // Sidebar resize handle
+  initSidebarResize();
+
+  // NavStack listener — handle project/file/section entries on back/forward
+  onNav(entry => {
+    if (entry.type === "section") {
+      // Close detail view if open
+      if (currentProject) {
+        const pd = document.getElementById("project-detail");
+        pd.style.display = "none";
+        pd.style.transition = "";
+        pd.style.transform = "";
+        document.querySelector(".app").style.display = "flex";
+        currentProject = null;
+        openTabs = [];
+        activeTabId = null;
+      }
+    } else if (entry.type === "project") {
+      openProjectInternal(entry.project);
+    } else if (entry.type === "file") {
+      if (!currentProject || currentProject.path !== entry.project.path) {
+        openProjectInternal(entry.project);
+      }
+      const tabId = "file:" + entry.filePath;
+      if (!openTabs.find(t => t.id === tabId)) {
+        openTabs.push({ id: tabId, label: entry.fileName, filePath: entry.filePath });
+      }
+      activateTab(tabId);
+    }
+    updateNavButtons();
+  });
+}
+
+function initSidebarResize() {
+  const handle = document.getElementById("pd-sidebar-resize");
+  const sidebar = document.getElementById("pd-sidebar");
+  if (!handle || !sidebar) return;
+
+  let startX, startW;
+
+  function onMouseMove(e) {
+    const newW = Math.max(160, Math.min(startW + (e.clientX - startX), window.innerWidth * 0.5));
+    sidebar.style.width = newW + "px";
+  }
+
+  function onMouseUp() {
+    handle.classList.remove("dragging");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    document.removeEventListener("mousemove", onMouseMove);
+    document.removeEventListener("mouseup", onMouseUp);
+  }
+
+  handle.addEventListener("mousedown", e => {
+    e.preventDefault();
+    startX = e.clientX;
+    startW = sidebar.offsetWidth;
+    handle.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("mouseup", onMouseUp);
   });
 }

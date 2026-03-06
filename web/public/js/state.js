@@ -69,3 +69,34 @@ export async function fetchFile(filePath) {
   const res = await fetch(`/api/projects/file?path=${encodeURIComponent(filePath)}`);
   return res.json();
 }
+
+// -- NavStack --
+export const nav = { stack: [], index: -1, _suppressed: false };
+const _navListeners = [];
+
+export function onNav(fn) { _navListeners.push(fn); }
+
+export function navPush(entry) {
+  if (nav._suppressed) return;
+  nav.stack.length = nav.index + 1;
+  nav.stack.push(entry);
+  nav.index = nav.stack.length - 1;
+}
+
+export function navBack() {
+  if (nav.index <= 0) return false;
+  nav.index--;
+  nav._suppressed = true;
+  for (const fn of _navListeners) fn(nav.stack[nav.index]);
+  nav._suppressed = false;
+  return true;
+}
+
+export function navForward() {
+  if (nav.index >= nav.stack.length - 1) return false;
+  nav.index++;
+  nav._suppressed = true;
+  for (const fn of _navListeners) fn(nav.stack[nav.index]);
+  nav._suppressed = false;
+  return true;
+}
