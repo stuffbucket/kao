@@ -301,8 +301,8 @@ async function toggleTreeDir(node, dirPath, depth) {
 // ===== Nav button state =====
 
 export function updateNavButtons() {
-  const backBtn = document.getElementById("pd-nav-back");
-  const fwdBtn = document.getElementById("pd-nav-forward");
+  const backBtn = document.getElementById("topbar-nav-back");
+  const fwdBtn = document.getElementById("topbar-nav-forward");
   if (backBtn) backBtn.disabled = nav.index <= 0;
   if (fwdBtn) fwdBtn.disabled = nav.index >= nav.stack.length - 1;
 }
@@ -310,11 +310,11 @@ export function updateNavButtons() {
 // ===== Event Wiring =====
 
 export function initDetail() {
-  // Nav chevrons on tabbar
-  document.getElementById("pd-nav-back").addEventListener("click", () => {
+  // Nav chevrons on topbar
+  document.getElementById("topbar-nav-back").addEventListener("click", () => {
     if (!navBack()) closeDetail();
   });
-  document.getElementById("pd-nav-forward").addEventListener("click", () => {
+  document.getElementById("topbar-nav-forward").addEventListener("click", () => {
     navForward();
   });
 
