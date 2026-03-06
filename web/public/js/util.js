@@ -66,7 +66,7 @@ export function colorFor(lang) {
 
 export function bgGradient(name) {
   const h = stableHash(name) % 360;
-  return `linear-gradient(135deg, hsl(${h},30%,22%), hsl(${(h+40)%360},25%,18%))`;
+  return `linear-gradient(135deg, hsl(${h},45%,88%), hsl(${(h+40)%360},40%,82%))`;
 }
 
 export function esc(s) {
