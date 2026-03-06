@@ -525,3 +525,69 @@ func TestCacheKeyDeterministic(t *testing.T) {
 		t.Error("different projects should produce different cache keys")
 	}
 }
+
+func TestAPIProjectsFile(t *testing.T) {
+	root := t.TempDir()
+	projDir := filepath.Join(root, "myproj")
+	os.MkdirAll(projDir, 0o755)
+	os.WriteFile(filepath.Join(projDir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644)
+
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{root}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	filePath := filepath.Join(projDir, "main.go")
+	resp, err := http.Get(srv.URL + "/api/projects/file?path=" + filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	content, _ := body["content"].(string)
+	if !strings.Contains(content, "package main") {
+		t.Errorf("content = %q, expected to contain 'package main'", content)
+	}
+	htmlStr, _ := body["html"].(string)
+	if htmlStr == "" {
+		t.Error("expected non-empty html with syntax highlighting")
+	}
+	lang, _ := body["language"].(string)
+	if lang != "Go" {
+		t.Errorf("language = %q, want Go", lang)
+	}
+}
+
+func TestAPIProjectsFileForbidden(t *testing.T) {
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{"/opt/allowed"}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/projects/file?path=/etc/passwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("status = %d, want 403", resp.StatusCode)
+	}
+}

@@ -1,6 +1,6 @@
 // ===== Project detail view (VS Code-like) =====
 
-import { fetchTree, fetchReadme } from "./state.js";
+import { fetchTree, fetchReadme, fetchFile } from "./state.js";
 import { faceFor, colorFor, esc, fileIcon } from "./util.js";
 
 const CHEVRON = `<svg class="pd-tree-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>`;
@@ -43,9 +43,11 @@ function activateTab(tabId) {
   activeTabId = tabId;
   renderTabs();
   const tab = openTabs.find(t => t.id === tabId);
-  if (tab && tab.id.startsWith("welcome:")) {
-    const project = currentProject;
-    if (project) renderProjectWelcome(project);
+  if (!tab) return;
+  if (tab.id.startsWith("welcome:")) {
+    if (currentProject) renderProjectWelcome(currentProject);
+  } else if (tab.id.startsWith("file:")) {
+    renderFileTab(tab);
   }
 }
 
@@ -206,10 +208,42 @@ function makeTreeNode(entry, parentPath, depth) {
   } else {
     const icon = fileIcon(entry.name);
     row.innerHTML = `<span class="pd-tree-indent"></span><span class="pd-tree-icon">${icon}</span><span class="pd-tree-name">${esc(entry.name)}</span>`;
+    row.addEventListener("click", () => openFileTab(fullPath, entry.name));
   }
 
   node.appendChild(row);
   return node;
+}
+
+function openFileTab(filePath, fileName) {
+  const tabId = "file:" + filePath;
+  if (!openTabs.find(t => t.id === tabId)) {
+    openTabs.push({ id: tabId, label: fileName, filePath });
+  }
+  activateTab(tabId);
+}
+
+async function renderFileTab(tab) {
+  const el = document.getElementById("pd-editor");
+  el.innerHTML = `<div class="pd-file-loading">Loading\u2026</div>`;
+  try {
+    const data = await fetchFile(tab.filePath);
+    if (data.truncated) {
+      el.innerHTML = `<div class="pd-file-notice">File too large to display (>512KB)</div>`;
+      return;
+    }
+    if (data.html) {
+      el.innerHTML = `<div class="pd-file-viewer">${data.html}</div>`;
+    } else {
+      el.innerHTML = `<div class="pd-file-viewer"><pre><code>${esc(data.content)}</code></pre></div>`;
+    }
+    // Update status bar language
+    if (data.language) {
+      document.getElementById("pd-status-lang").textContent = data.language;
+    }
+  } catch (_) {
+    el.innerHTML = `<div class="pd-file-notice">Failed to load file</div>`;
+  }
 }
 
 async function toggleTreeDir(node, dirPath, depth) {

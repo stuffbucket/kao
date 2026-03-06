@@ -20,6 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alecthomas/chroma/v2"
+	chromahtml "github.com/alecthomas/chroma/v2/formatters/html"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/yuin/goldmark"
 	highlighting "github.com/yuin/goldmark-highlighting/v2"
 	"github.com/yuin/goldmark/extension"
@@ -288,6 +292,61 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			}
 		}
 		writeJSON(w, map[string]any{"found": false})
+	})
+
+	// Serve file content with optional syntax highlighting
+	mux.HandleFunc("GET /api/projects/file", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Query().Get("path")
+		if reqPath == "" {
+			http.Error(w, "path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(reqPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		info, err := os.Stat(reqPath)
+		if err != nil || info.IsDir() {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if info.Size() > 512*1024 { // 512KB limit
+			writeJSON(w, map[string]any{"truncated": true, "content": "", "html": ""})
+			return
+		}
+		data, err := os.ReadFile(reqPath)
+		if err != nil {
+			http.Error(w, "read error", http.StatusInternalServerError)
+			return
+		}
+		content := string(data)
+		result := map[string]any{"content": content, "html": ""}
+
+		// Syntax highlight using Chroma
+		ext := filepath.Ext(reqPath)
+		lexer := lexers.Match(filepath.Base(reqPath))
+		if lexer == nil {
+			lexer = lexers.Fallback
+		}
+		lexer = chroma.Coalesce(lexer)
+		style := styles.Get("github")
+		formatter := chromahtml.New(
+			chromahtml.WithClasses(true),
+			chromahtml.WithLineNumbers(true),
+			chromahtml.TabWidth(4),
+		)
+		iterator, err := lexer.Tokenise(nil, content)
+		if err == nil {
+			var buf bytes.Buffer
+			if err := formatter.Format(&buf, style, iterator); err == nil {
+				result["html"] = buf.String()
+			}
+		}
+		result["language"] = lexer.Config().Name
+		_ = ext // used above in Match fallback
+
+		writeJSON(w, result)
 	})
 
 	// Serve images from project directories for README rendering

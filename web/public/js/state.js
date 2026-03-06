@@ -64,3 +64,8 @@ export async function fetchReadme(dirPath) {
   const res = await fetch(`/api/projects/readme?path=${encodeURIComponent(dirPath)}`);
   return res.json();
 }
+
+export async function fetchFile(filePath) {
+  const res = await fetch(`/api/projects/file?path=${encodeURIComponent(filePath)}`);
+  return res.json();
+}
