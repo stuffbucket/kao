@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -267,5 +269,212 @@ func TestWriteJSONContentType(t *testing.T) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+}
+
+func TestParseRemoteURL(t *testing.T) {
+	tests := []struct {
+		raw      string
+		wantHost string
+		wantUser string
+	}{
+		{"git@github.com:user/repo.git", "github.com", "user"},
+		{"git@github.com:org/repo", "github.com", "org"},
+		{"git@gitlab.com:team/project.git", "gitlab.com", "team"},
+		{"https://github.com/user/repo.git", "github.com", "user"},
+		{"https://github.com/org/repo", "github.com", "org"},
+		{"http://gitlab.com/team/project.git", "gitlab.com", "team"},
+		{"https://github.com/user", "github.com", "user"},
+		{"", "", ""},
+	}
+	for _, tt := range tests {
+		host, user := parseRemoteURL(tt.raw)
+		if host != tt.wantHost || user != tt.wantUser {
+			t.Errorf("parseRemoteURL(%q) = (%q, %q), want (%q, %q)",
+				tt.raw, host, user, tt.wantHost, tt.wantUser)
+		}
+	}
+}
+
+func TestIsPathAllowed(t *testing.T) {
+	cols := []string{"/home/user/projects", "/opt/code"}
+
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{"/home/user/projects/foo", true},
+		{"/home/user/projects", true},
+		{"/opt/code/bar/baz", true},
+		{"/opt/code", true},
+		{"/home/user", false},
+		{"/etc/passwd", false},
+		{"/home/user/projectsevil", false}, // prefix attack
+		{"", false},
+	}
+	for _, tt := range tests {
+		got := isPathAllowed(tt.path, cols)
+		if got != tt.want {
+			t.Errorf("isPathAllowed(%q) = %v, want %v", tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestAPIProjectsTree(t *testing.T) {
+	// Create a temp project directory with files
+	root := t.TempDir()
+	projDir := filepath.Join(root, "myproj")
+	os.MkdirAll(filepath.Join(projDir, "src"), 0o755)
+	os.WriteFile(filepath.Join(projDir, "main.go"), []byte("package main"), 0o644)
+	os.WriteFile(filepath.Join(projDir, "src", "lib.go"), []byte("package src"), 0o644)
+
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{root}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/projects/tree?path=" + projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body struct {
+		Path    string `json:"path"`
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"isDir"`
+		} `json:"entries"`
+	}
+	json.NewDecoder(resp.Body).Decode(&body)
+	if len(body.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2 (src dir + main.go)", len(body.Entries))
+	}
+	// Dirs sort before files
+	if !body.Entries[0].IsDir || body.Entries[0].Name != "src" {
+		t.Errorf("first entry: %+v, want src dir", body.Entries[0])
+	}
+}
+
+func TestAPIProjectsTreeForbidden(t *testing.T) {
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{"/opt/allowed"}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/projects/tree?path=/etc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 403 {
+		t.Errorf("status = %d, want 403 for forbidden path", resp.StatusCode)
+	}
+}
+
+func TestAPIProjectsReadme(t *testing.T) {
+	root := t.TempDir()
+	projDir := filepath.Join(root, "myproj")
+	os.MkdirAll(projDir, 0o755)
+	os.WriteFile(filepath.Join(projDir, "README.md"), []byte("# Hello\n\nWorld"), 0o644)
+
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{root}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/projects/readme?path=" + projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["found"] != true {
+		t.Error("expected found=true")
+	}
+	htmlStr, _ := body["html"].(string)
+	if !strings.Contains(htmlStr, "<h1>Hello</h1>") {
+		t.Errorf("html = %q, want to contain <h1>Hello</h1>", htmlStr)
+	}
+}
+
+func TestAPIProjectsImagePathTraversal(t *testing.T) {
+	root := t.TempDir()
+	projDir := filepath.Join(root, "myproj")
+	os.MkdirAll(projDir, 0o755)
+	os.WriteFile(filepath.Join(projDir, "logo.png"), []byte("fake-png"), 0o644)
+	// Secret file outside project
+	os.WriteFile(filepath.Join(root, "secret.txt"), []byte("secret"), 0o644)
+
+	tmp := t.TempDir()
+	config.TestSetPath(filepath.Join(tmp, "config.json"))
+	cfg := config.Config{
+		Port:      3945,
+		Locations: []config.Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{root}}},
+	}
+	config.Save(cfg)
+
+	webFS := fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}
+	srv := httptest.NewServer(NewMux(webFS))
+	defer srv.Close()
+
+	// Valid image request
+	resp, err := http.Get(srv.URL + "/api/projects/image?project=" + projDir + "&path=logo.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("valid image: status = %d, want 200", resp.StatusCode)
+	}
+
+	// Path traversal attempt
+	resp, err = http.Get(srv.URL + "/api/projects/image?project=" + projDir + "&path=../secret.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Error("path traversal: should not return 200")
+	}
+
+	// Non-image file
+	resp, err = http.Get(srv.URL + "/api/projects/image?project=" + projDir + "&path=../secret.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Error("non-image file should be rejected")
 	}
 }

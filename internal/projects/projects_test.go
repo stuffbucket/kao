@@ -2,6 +2,7 @@ package projects
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -145,5 +146,58 @@ func TestScanMultipleCollections(t *testing.T) {
 	results := Scan([]string{root1, root2})
 	if len(results) != 2 {
 		t.Fatalf("Scan found %d projects, want 2", len(results))
+	}
+}
+
+func TestReadGitInfoNoGit(t *testing.T) {
+	tmp := t.TempDir()
+	if info := ReadGitInfo(tmp); info != nil {
+		t.Errorf("ReadGitInfo(non-repo) = %+v, want nil", info)
+	}
+}
+
+func TestReadGitInfoNonexistent(t *testing.T) {
+	if info := ReadGitInfo("/no/such/dir"); info != nil {
+		t.Errorf("ReadGitInfo(nonexistent) = %+v, want nil", info)
+	}
+}
+
+func TestReadGitInfoRealRepo(t *testing.T) {
+	tmp := t.TempDir()
+	// Init a real git repo
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = tmp
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init")
+	run("config", "user.name", "TestUser")
+	run("config", "user.email", "test@test.com")
+	run("remote", "add", "origin", "git@github.com:testorg/testrepo.git")
+
+	info := ReadGitInfo(tmp)
+	if info == nil {
+		t.Fatal("ReadGitInfo returned nil for valid repo")
+	}
+	if info.User != "TestUser" {
+		t.Errorf("User = %q, want TestUser", info.User)
+	}
+	if info.Email != "test@test.com" {
+		t.Errorf("Email = %q, want test@test.com", info.Email)
+	}
+	if len(info.Remotes) != 1 || info.Remotes[0].Name != "origin" {
+		t.Errorf("Remotes = %+v, want origin", info.Remotes)
+	}
+	if info.Remotes[0].URL != "git@github.com:testorg/testrepo.git" {
+		t.Errorf("Remote URL = %q", info.Remotes[0].URL)
 	}
 }
