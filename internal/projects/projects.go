@@ -33,6 +33,7 @@ type Project struct {
 	HasGit      bool     `json:"hasGit"`
 	Language    *string  `json:"language"`
 	Git         *GitInfo `json:"git,omitempty"`
+	Agents      []string `json:"agents,omitempty"`
 }
 
 var extMap = map[string]string{
@@ -240,6 +241,7 @@ func Scan(collections []string) []Project {
 				HasGit:      hasGit,
 				Language:    guessLanguage(fullPath),
 				Git:         gitInfo,
+				Agents:      detectAgents(fullPath),
 			})
 		}
 	}
@@ -248,4 +250,41 @@ func Scan(collections []string) []Project {
 		return projects[i].ModifiedAt > projects[j].ModifiedAt
 	})
 	return projects
+}
+
+// detectAgents checks for agent configuration markers in a project directory.
+func detectAgents(dir string) []string {
+	type probe struct {
+		agent string
+		paths []string // relative paths; first match wins for that agent
+	}
+	probes := []probe{
+		{"copilot", []string{
+			".github/copilot-instructions.md",
+			".github/copilot-setup-steps.yml",
+			".copilotignore",
+		}},
+		{"claude", []string{
+			".claude",
+			"CLAUDE.md",
+		}},
+		{"openai", []string{
+			"AGENTS.md",
+			".codex",
+			"codex.md",
+		}},
+		{"figma", []string{
+			".figma",
+		}},
+	}
+	var found []string
+	for _, p := range probes {
+		for _, rel := range p.paths {
+			if _, err := os.Stat(filepath.Join(dir, rel)); err == nil {
+				found = append(found, p.agent)
+				break
+			}
+		}
+	}
+	return found
 }

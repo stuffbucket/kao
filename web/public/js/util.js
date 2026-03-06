@@ -181,3 +181,15 @@ export function fileIcon(name) {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".")) : "";
   return _fileIcons[ext] || _defaultIcon;
 }
+
+// ===== Agent icons (monoline, 14×14) =====
+const AGENT_ICONS = {
+  copilot: `<svg class="agent-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1C5.2 1 3 3 3 5.5V8c0 1.5.7 2.8 1.8 3.6L6 13v2h4v-2l1.2-1.4C12.3 10.8 13 9.5 13 8V5.5C13 3 10.8 1 8 1z"/><circle cx="6" cy="7" r="1"/><circle cx="10" cy="7" r="1"/></svg>`,
+  claude: `<svg class="agent-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1L2 4.5v7L8 15l6-3.5v-7L8 1z"/><path d="M8 5v6M5.5 6.5L8 8l2.5-1.5"/></svg>`,
+  openai: `<svg class="agent-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1a7 7 0 100 14A7 7 0 008 1z"/><path d="M5 6.5L8 4l3 2.5M5 9.5L8 12l3-2.5M3.5 8h9"/></svg>`,
+  figma: `<svg class="agent-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="1" width="4" height="4" rx="2"/><rect x="9" y="1" width="4" height="4" rx="2"/><rect x="3" y="6" width="4" height="4" rx="2"/><circle cx="11" cy="8" r="2"/><path d="M3 11a2 2 0 002 2h2V10H5a2 2 0 00-2 1z"/></svg>`,
+};
+
+export function agentIcon(name) {
+  return AGENT_ICONS[name] || "";
+}
