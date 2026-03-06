@@ -313,18 +313,18 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   align-items: center;
   padding: 0 var(--sp-6);
-  gap: var(--sp-4);
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .topbar-nav-btn {
   background: none;
   border: none;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 400;
   color: var(--fg-muted);
   cursor: pointer;
-  padding: 0 2px;
+  padding: 0;
   line-height: 1;
   transition: color 0.12s;
 }
