@@ -123,7 +123,7 @@ func TestAPIPutConfig(t *testing.T) {
 	srv := newTestServer(t)
 	defer srv.Close()
 
-	payload := `{"port": 5555, "collections": ["/tmp/test"]}`
+	payload := `{"port": 5555, "locations": [{"id":"local","displayName":"Test","type":"local","collections":["/tmp/test"]}]}`
 	req, _ := http.NewRequest("PUT", srv.URL+"/api/config", strings.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -138,6 +138,49 @@ func TestAPIPutConfig(t *testing.T) {
 	cfg := config.Get()
 	if cfg.Port != 5555 {
 		t.Errorf("config port = %d, want 5555", cfg.Port)
+	}
+}
+
+func TestAPIStar(t *testing.T) {
+	srv := newTestServer(t)
+	defer srv.Close()
+
+	payload := `{"path": "/tmp/myproject", "star": true}`
+	req, _ := http.NewRequest("PUT", srv.URL+"/api/star", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	cfg := config.Get()
+	found := false
+	for _, s := range cfg.Starred {
+		if s == "/tmp/myproject" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("expected /tmp/myproject in starred")
+	}
+
+	// Unstar
+	payload = `{"path": "/tmp/myproject", "star": false}`
+	req, _ = http.NewRequest("PUT", srv.URL+"/api/star", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	cfg = config.Get()
+	for _, s := range cfg.Starred {
+		if s == "/tmp/myproject" {
+			t.Error("expected /tmp/myproject removed from starred")
+		}
 	}
 }
 

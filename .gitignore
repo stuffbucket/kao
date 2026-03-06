@@ -2,5 +2,8 @@
 *.swp
 *.swo
 *~
+/kao
 dist/
 checksums.txt
+coverage.out
+coverage.html

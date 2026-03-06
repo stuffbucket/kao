@@ -13,7 +13,7 @@ APP_SIGN_ID ?= $(shell \
 PKG_SIGN_ID ?= $(shell security find-identity -v | grep -o '"Developer ID Installer:[^"]*"' | \
 	head -1 | tr -d '"')
 
-.PHONY: help setup lint test build run sign dmg pkg install uninstall release clean
+.PHONY: help setup lint fmt test cover build run sign dmg pkg install uninstall release clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -25,11 +25,21 @@ setup: ## First-time setup (git hooks + go deps)
 	@go mod tidy
 	@echo "Done — pre-commit hook active, Go deps installed"
 
-lint: ## Run code quality checks
+lint: ## Run code quality checks (fmt + vet + tests + golangci-lint)
 	@./.githooks/pre-commit
+
+fmt: ## Format all Go source files
+	@gofmt -w .
+	@echo "Formatted"
 
 test: ## Run tests with race detector
 	@go test -race -count=1 ./internal/...
+
+cover: ## Run tests and show coverage summary
+	@go test -race -count=1 -coverprofile=coverage.out ./internal/...
+	@go tool cover -func=coverage.out | tail -1
+	@go tool cover -html=coverage.out -o coverage.html
+	@echo "Coverage report: coverage.html"
 
 build: ## Build the Go binary
 	@echo "Building $(BINARY)..."

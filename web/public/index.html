@@ -8,8 +8,8 @@
 </head>
 <body>
 
+<!-- ===== Project List View ===== -->
 <div class="app">
-  <!-- Sidebar -->
   <aside class="sidebar">
     <div class="sidebar-logo">
       <span class="kao-face">（＾‿＾）</span>
@@ -18,25 +18,71 @@
     <input type="text" class="sidebar-search" id="search" placeholder="Search projects…">
     <ul class="sidebar-nav">
       <li class="active" data-filter="all">
-        <span class="icon">⏱</span> Recents
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+        Recents
       </li>
       <li data-filter="git">
-        <span class="icon">⎇</span> Git Repos
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.5" r="1.5"/><circle cx="8" cy="12.5" r="1.5"/><circle cx="12" cy="8" r="1.5"/><path d="M8 5v2.5a2 2 0 002 2h.5M8 11V9"/></svg>
+        Git Repos
       </li>
       <li data-filter="all-projects">
-        <span class="icon">☰</span> All Projects
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>
+        All Projects
       </li>
     </ul>
-    <div class="sidebar-section">Collections</div>
+    <div class="sidebar-divider"></div>
+    <!-- Locations (populated by JS) -->
+    <div id="sidebar-locations"></div>
+    <!-- Starred section (hidden when empty) -->
+    <div id="sidebar-starred-section" style="display:none">
+      <div class="sidebar-section-header">
+        <span class="sidebar-section-title">Starred</span>
+      </div>
+      <ul class="sidebar-starred" id="sidebar-starred"></ul>
+    </div>
+    <div class="sidebar-divider"></div>
+    <div class="sidebar-section-header">
+      <span class="sidebar-section-title">Collections</span>
+      <button class="sidebar-section-btn" id="btn-collections" title="Manage collections"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="13" cy="8" r="1.25"/></svg></button>
+    </div>
     <ul class="sidebar-collections" id="sidebar-collections"></ul>
     <div class="sidebar-footer">
       <button class="sidebar-settings-btn" id="btn-settings" title="Settings">
-        <span class="icon">⚙</span> Settings
+        <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+        Settings
       </button>
     </div>
   </aside>
 
-  <!-- Settings Modal -->
+  <!-- Context menu (positioned by JS) -->
+  <div class="ctx-menu" id="ctx-menu" style="display:none"></div>
+
+  <!-- Collections popover (positioned by JS) -->
+  <div class="popover" id="collections-popover" style="display:none">
+    <div class="popover-header">
+      <span class="popover-title">Manage Collections</span>
+      <button class="popover-close" id="popover-close">&times;</button>
+    </div>
+    <div class="popover-body" id="popover-collections"></div>
+    <div class="popover-footer">
+      <input type="text" class="popover-input" id="popover-new-path" placeholder="/path/to/projects">
+      <button class="popover-add" id="popover-add-btn">Add</button>
+    </div>
+  </div>
+
+  <!-- Location popover (positioned by JS) -->
+  <div class="popover" id="location-popover" style="display:none">
+    <div class="popover-header">
+      <span class="popover-title" id="loc-popover-title">Location</span>
+      <button class="popover-close" id="loc-popover-close">&times;</button>
+    </div>
+    <div class="popover-body" id="loc-popover-body"></div>
+    <div class="popover-footer">
+      <button class="btn btn-secondary" id="loc-popover-remove" style="font-size:12px">Remove location</button>
+    </div>
+  </div>
+
+  <!-- Settings modal (port only) -->
   <div class="modal-overlay" id="settings-overlay">
     <div class="modal">
       <div class="modal-header">
@@ -45,15 +91,13 @@
       </div>
       <div class="modal-body">
         <label class="modal-label">Port</label>
+        <div class="modal-hint">HTTP server port (requires restart)</div>
         <input type="number" class="modal-input" id="cfg-port" min="1024" max="65535">
 
-        <label class="modal-label">Collections</label>
-        <div class="modal-hint">Directories to scan for projects (one level deep)</div>
-        <div id="cfg-collections"></div>
-        <div class="collection-add">
-          <input type="text" class="modal-input" id="cfg-new-collection" placeholder="/path/to/projects">
-          <button class="btn btn-secondary" id="btn-add-collection">Add</button>
-        </div>
+        <div class="modal-label" style="margin-top:16px">Accounts</div>
+        <div class="modal-hint">Git identities discovered from your projects</div>
+        <div id="cfg-accounts" style="margin-bottom:12px"></div>
+        <button class="btn btn-secondary" id="btn-discover-accounts" style="font-size:12px;margin-bottom:16px">Discover accounts</button>
 
         <div class="modal-label" style="margin-top:16px">Config file</div>
         <div class="modal-hint" id="cfg-path" style="user-select:all"></div>
@@ -65,7 +109,6 @@
     </div>
   </div>
 
-  <!-- Main -->
   <div class="main">
     <div class="topbar">
       <span class="topbar-title" id="topbar-title">Recents</span>
@@ -79,7 +122,6 @@
         <button id="btn-list" title="List view">☰</button>
       </div>
     </div>
-
     <div class="content" id="content">
       <div class="empty-state" id="empty">
         <div class="face">（•＿•）</div>
@@ -94,318 +136,43 @@
   </div>
 </div>
 
-<script>
-// ===== State =====
-let allProjects = [];
-let allCollections = [];
-let filter      = "all";       // all | git | root:<path>
-let sortMode    = "recent";    // recent | alpha
-let viewMode    = "grid";      // grid | list
-let searchQuery = "";
-
-// ===== Color palette for language dots / card thumb backgrounds =====
-const LANG_COLORS = {
-  Swift:      "#f05138",
-  TypeScript: "#3178c6",
-  JavaScript: "#f7df1e",
-  Python:     "#3776ab",
-  Rust:       "#dea584",
-  Go:         "#00add8",
-  Ruby:       "#cc342d",
-  Java:       "#b07219",
-  Kotlin:     "#a97bff",
-  C:          "#555555",
-  "C++":      "#f34b7d",
-  "C#":       "#239120",
-  Zig:        "#f7a41d",
-  Lua:        "#000080",
-  Shell:      "#89e051",
-  Make:       "#427819",
-};
-
-const KAO_FACES = [
-  "（＾‿＾）","（＾ᴗ＾；）","（＾▽＾）","（•＿•）","（⊙o⊙）","（￣＿￣）",
-  "（´･＿･）","（；﹏；）","（＞﹏＜）","（～﹏～）","（¬‿¬）","（｀︿´）",
-];
-
-function stableHash(s) {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
-}
-
-function faceFor(name) {
-  return KAO_FACES[stableHash(name) % KAO_FACES.length];
-}
-
-function colorFor(lang) {
-  return LANG_COLORS[lang] || "#888";
-}
-
-function bgGradient(name) {
-  const h = stableHash(name) % 360;
-  return `linear-gradient(135deg, hsl(${h},30%,22%), hsl(${(h+40)%360},25%,18%))`;
-}
-
-// ===== Fetching =====
-let configData = { port: 3945, collections: [] };
-let configPath = "";
-
-async function loadConfig() {
-  try {
-    const res = await fetch("/api/config");
-    const data = await res.json();
-    configData = data.config;
-    configPath = data.configPath;
-  } catch (_) {}
-}
-
-async function loadProjects() {
-  try {
-    const res = await fetch("/api/projects");
-    const data = await res.json();
-    allProjects = data.projects;
-    allCollections = data.collections;
-    renderSidebarCollections();
-    render();
-  } catch (e) {
-    document.getElementById("empty").innerHTML = `
-      <div class="face">（＞﹏＜）</div>
-      <div class="msg">Failed to load projects</div>
-    `;
-  }
-}
-
-// ===== Filtering & Sorting =====
-function filtered() {
-  let list = allProjects;
-  if (filter === "git") {
-    list = list.filter(p => p.hasGit);
-  } else if (filter.startsWith("collection:")) {
-    const col = filter.slice(11);
-    list = list.filter(p => p.path.startsWith(col + "/"));
-  }
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    list = list.filter(p =>
-      p.name.toLowerCase().includes(q) ||
-      (p.language && p.language.toLowerCase().includes(q))
-    );
-  }
-  if (sortMode === "alpha") {
-    list = [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }
-  return list;
-}
-
-// ===== Rendering =====
-function render() {
-  const projects = filtered();
-  const gridEl = document.getElementById("card-grid");
-  const listEl = document.getElementById("list-view");
-  const emptyEl = document.getElementById("empty");
-  const sectionEl = document.getElementById("grid-section");
-  const labelEl = document.getElementById("section-label");
-
-  if (projects.length === 0) {
-    emptyEl.style.display = "flex";
-    sectionEl.style.display = "none";
-    emptyEl.innerHTML = `
-      <div class="face">（～﹏～）</div>
-      <div class="msg">No projects found</div>
-    `;
-    return;
-  }
-
-  emptyEl.style.display = "none";
-  sectionEl.style.display = "block";
-  labelEl.textContent = `${projects.length} project${projects.length !== 1 ? "s" : ""}`;
-
-  // Grid
-  gridEl.innerHTML = projects.map(p => `
-    <div class="card" data-path="${esc(p.path)}" title="${esc(p.path)}">
-      <div class="card-thumb" style="background:${bgGradient(p.name)}">
-        <div class="face">${faceFor(p.name)}</div>
+<!-- ===== Project Detail View (VS Code-like) ===== -->
+<div class="pd" id="project-detail">
+  <div class="pd-activitybar">
+    <button class="pd-ab-icon active" id="pd-btn-explorer" title="Explorer">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M1.5 1h6l1 1H15v12H1V1.5l.5-.5zM2 2v11h12V3H8.3l-1-1H2z"/></svg>
+    </button>
+    <button class="pd-ab-icon" id="pd-btn-git" title="Source Control">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M14.1 7.5l-5.6-5.6a1.5 1.5 0 00-2.1 0L4.5 3.8 6 5.3a1.5 1.5 0 011.8 1.8l1.5 1.5a1.5 1.5 0 11-.7.7L7.2 7.9v3.6a1.5 1.5 0 11-1-0V7.5a1.5 1.5 0 01-.8-2L4 4.1 1.9 6.4a1.5 1.5 0 000 2.1l5.6 5.6a1.5 1.5 0 002.1 0l4.5-4.5a1.5 1.5 0 000-2.1z"/></svg>
+    </button>
+    <div class="pd-ab-spacer"></div>
+    <button class="pd-ab-icon" id="pd-btn-back" title="Back to projects">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M7 3l-5 5 5 5v-3h5V6H7V3z"/></svg>
+    </button>
+  </div>
+  <div class="pd-sidebar" id="pd-sidebar">
+    <div class="pd-sidebar-header">
+      <span id="pd-sidebar-title">EXPLORER</span>
+    </div>
+    <div class="pd-tree" id="pd-tree"></div>
+  </div>
+  <div class="pd-main">
+    <div class="pd-tabbar" id="pd-tabbar"></div>
+    <div class="pd-editor" id="pd-editor"></div>
+    <div class="pd-panel" id="pd-panel">
+      <div class="pd-panel-tabs">
+        <span class="pd-panel-tab active">TERMINAL</span>
       </div>
-      <div class="card-info">
-        ${p.language ? `<span class="card-lang-dot" style="background:${colorFor(p.language)}"></span>` : ""}
-        <div class="card-meta">
-          <div class="card-name">${esc(p.name)}</div>
-          <div class="card-detail">${p.language || ""} · ${p.modifiedAgo}</div>
-        </div>
-        ${p.hasGit ? `<span class="card-git">⎇</span>` : ""}
-      </div>
+      <div class="pd-terminal" id="pd-terminal"></div>
     </div>
-  `).join("");
-
-  // List
-  listEl.innerHTML = projects.map(p => `
-    <div class="list-row" data-path="${esc(p.path)}" title="${esc(p.path)}">
-      <div class="list-face">${faceFor(p.name)}</div>
-      <div class="list-name">${esc(p.name)}</div>
-      <div class="list-lang">${p.language || ""}</div>
-      <div class="list-time">${p.modifiedAgo}</div>
+    <div class="pd-statusbar">
+      <span class="pd-status-item" id="pd-status-branch"></span>
+      <div class="pd-status-spacer"></div>
+      <span class="pd-status-item" id="pd-status-lang"></span>
     </div>
-  `).join("");
+  </div>
+</div>
 
-  // Toggle grid/list visibility
-  gridEl.classList.toggle("hidden", viewMode === "list");
-  listEl.classList.toggle("active", viewMode === "list");
-}
-
-function esc(s) {
-  const d = document.createElement("div");
-  d.textContent = s;
-  return d.innerHTML;
-}
-
-// ===== Sidebar roots =====
-function renderSidebarCollections() {
-  const el = document.getElementById("sidebar-collections");
-  el.innerHTML = allCollections.map(c => {
-    const name = c.split("/").filter(Boolean).pop() || c;
-    return `<li data-collection="${esc(c)}"><span class="icon">📁</span> ${esc(name)}</li>`;
-  }).join("");
-}
-
-// ===== Events =====
-
-// Sidebar nav
-document.querySelector(".sidebar-nav").addEventListener("click", e => {
-  const li = e.target.closest("li[data-filter]");
-  if (!li) return;
-  document.querySelectorAll(".sidebar-nav li, .sidebar-collections li").forEach(l => l.classList.remove("active"));
-  li.classList.add("active");
-  filter = li.dataset.filter === "all-projects" ? "all" : li.dataset.filter;
-  document.getElementById("topbar-title").textContent = li.textContent.trim();
-  render();
-});
-
-// Sidebar collections
-document.getElementById("sidebar-collections").addEventListener("click", e => {
-  const li = e.target.closest("li[data-collection]");
-  if (!li) return;
-  document.querySelectorAll(".sidebar-nav li, .sidebar-collections li").forEach(l => l.classList.remove("active"));
-  li.classList.add("active");
-  filter = "collection:" + li.dataset.collection;
-  document.getElementById("topbar-title").textContent = li.textContent.trim();
-  render();
-});
-
-// Sort tabs
-document.querySelector(".topbar-tabs").addEventListener("click", e => {
-  const tab = e.target.closest("[data-sort]");
-  if (!tab) return;
-  document.querySelectorAll(".topbar-tab").forEach(t => t.classList.remove("active"));
-  tab.classList.add("active");
-  sortMode = tab.dataset.sort;
-  render();
-});
-
-// View toggle
-document.getElementById("btn-grid").addEventListener("click", () => {
-  viewMode = "grid";
-  document.getElementById("btn-grid").classList.add("active");
-  document.getElementById("btn-list").classList.remove("active");
-  render();
-});
-document.getElementById("btn-list").addEventListener("click", () => {
-  viewMode = "list";
-  document.getElementById("btn-list").classList.add("active");
-  document.getElementById("btn-grid").classList.remove("active");
-  render();
-});
-
-// Search
-document.getElementById("search").addEventListener("input", e => {
-  searchQuery = e.target.value;
-  render();
-});
-
-// Card click → copy path to clipboard
-document.getElementById("content").addEventListener("click", e => {
-  const card = e.target.closest("[data-path]");
-  if (!card) return;
-  const path = card.dataset.path;
-  navigator.clipboard.writeText(path).catch(() => {});
-});
-
-// ===== Settings Modal =====
-const overlay = document.getElementById("settings-overlay");
-let editCollections = [];
-
-function openSettings() {
-  editCollections = [...configData.collections];
-  document.getElementById("cfg-port").value = configData.port;
-  document.getElementById("cfg-path").textContent = configPath;
-  renderEditCollections();
-  overlay.classList.add("open");
-}
-
-function closeSettings() {
-  overlay.classList.remove("open");
-}
-
-function renderEditCollections() {
-  const el = document.getElementById("cfg-collections");
-  el.innerHTML = editCollections.map((c, i) => `
-    <div class="collection-row">
-      <span class="collection-path">${esc(c)}</span>
-      <button class="collection-remove" data-idx="${i}" title="Remove">&times;</button>
-    </div>
-  `).join("");
-}
-
-document.getElementById("cfg-collections").addEventListener("click", e => {
-  const btn = e.target.closest("[data-idx]");
-  if (!btn) return;
-  editCollections.splice(parseInt(btn.dataset.idx), 1);
-  renderEditCollections();
-});
-
-document.getElementById("btn-add-collection").addEventListener("click", () => {
-  const input = document.getElementById("cfg-new-collection");
-  const val = input.value.trim();
-  if (val && !editCollections.includes(val)) {
-    editCollections.push(val);
-    renderEditCollections();
-    input.value = "";
-  }
-});
-
-document.getElementById("cfg-new-collection").addEventListener("keydown", e => {
-  if (e.key === "Enter") document.getElementById("btn-add-collection").click();
-});
-
-document.getElementById("btn-settings").addEventListener("click", openSettings);
-document.getElementById("btn-close-settings").addEventListener("click", closeSettings);
-document.getElementById("btn-cancel-settings").addEventListener("click", closeSettings);
-overlay.addEventListener("click", e => { if (e.target === overlay) closeSettings(); });
-
-document.getElementById("btn-save-settings").addEventListener("click", async () => {
-  const port = parseInt(document.getElementById("cfg-port").value) || configData.port;
-  try {
-    const res = await fetch("/api/config", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ port, collections: editCollections }),
-    });
-    if (!res.ok) throw new Error("save failed");
-    const data = await res.json();
-    configData = data.config;
-    configPath = data.configPath;
-    closeSettings();
-    await loadProjects();
-  } catch (e) {
-    alert("Failed to save settings");
-  }
-});
-
-// ===== Init =====
-(async () => {
-  await loadConfig();
-  await loadProjects();
-})();
-</script>
+<script type="module" src="/js/app.js"></script>
 </body>
 </html>

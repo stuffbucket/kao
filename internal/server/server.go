@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -8,12 +9,33 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	highlighting "github.com/yuin/goldmark-highlighting/v2"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/renderer/html"
 
 	"github.com/stuffbucket/kao/internal/config"
 	"github.com/stuffbucket/kao/internal/kaomoji"
 	"github.com/stuffbucket/kao/internal/projects"
+)
+
+var md = goldmark.New(
+	goldmark.WithExtensions(
+		extension.GFM,
+		highlighting.NewHighlighting(
+			highlighting.WithStyle("github"),
+		),
+	),
+	goldmark.WithRendererOptions(
+		html.WithUnsafe(), // allow raw HTML in markdown
+	),
 )
 
 // NewMux creates the HTTP handler with all routes. Exported for testing.
@@ -22,8 +44,14 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		cfg := config.Get()
-		p := projects.Scan(cfg.Collections)
-		writeJSON(w, map[string]any{"collections": cfg.Collections, "projects": p})
+		collections := cfg.AllCollections()
+		p := projects.Scan(collections)
+		writeJSON(w, map[string]any{
+			"collections": collections,
+			"locations":   cfg.Locations,
+			"starred":     cfg.Starred,
+			"projects":    p,
+		})
 	})
 
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
@@ -31,9 +59,11 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 	})
 
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
 		var body struct {
-			Port        *int     `json:"port"`
-			Collections []string `json:"collections"`
+			Port      *int              `json:"port"`
+			Locations []config.Location `json:"locations"`
+			Starred   []string          `json:"starred"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -43,14 +73,245 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 		if body.Port != nil {
 			cfg.Port = *body.Port
 		}
-		if body.Collections != nil {
-			cfg.Collections = body.Collections
+		if body.Locations != nil {
+			cfg.Locations = body.Locations
+		}
+		if body.Starred != nil {
+			cfg.Starred = body.Starred
 		}
 		if err := config.Save(cfg); err != nil {
 			http.Error(w, "failed to save config", http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, map[string]any{"configPath": config.Path(), "config": config.Get()})
+	})
+
+	mux.HandleFunc("PUT /api/star", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB
+		var body struct {
+			Path string `json:"path"`
+			Star bool   `json:"star"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		starred := make(map[string]bool, len(cfg.Starred))
+		for _, s := range cfg.Starred {
+			starred[s] = true
+		}
+		if body.Star {
+			starred[body.Path] = true
+		} else {
+			delete(starred, body.Path)
+		}
+		cfg.Starred = make([]string, 0, len(starred))
+		for s := range starred {
+			cfg.Starred = append(cfg.Starred, s)
+		}
+		sort.Strings(cfg.Starred)
+		if err := config.Save(cfg); err != nil {
+			http.Error(w, "failed to save", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"starred": cfg.Starred})
+	})
+
+	mux.HandleFunc("POST /api/accounts/discover", func(w http.ResponseWriter, r *http.Request) {
+		cfg := config.Get()
+		p := projects.Scan(cfg.AllCollections())
+
+		seen := map[string]bool{}
+		var accounts []config.Account
+
+		// Add existing saved accounts
+		for _, a := range cfg.Accounts {
+			key := a.Email + "|" + a.Host + "|" + a.User
+			if !seen[key] {
+				seen[key] = true
+				accounts = append(accounts, a)
+			}
+		}
+
+		// Extract accounts from git repos
+		for _, proj := range p {
+			if proj.Git == nil {
+				continue
+			}
+			gi := proj.Git
+			if gi.Email != "" {
+				key := gi.Email + "||"
+				if !seen[key] {
+					seen[key] = true
+					accounts = append(accounts, config.Account{
+						Name:   gi.User,
+						Email:  gi.Email,
+						Source: "git-config",
+					})
+				}
+			}
+			for _, remote := range gi.Remotes {
+				host, user := parseRemoteURL(remote.URL)
+				if host != "" && user != "" {
+					key := "|" + host + "|" + user
+					if !seen[key] {
+						seen[key] = true
+						accounts = append(accounts, config.Account{
+							Name:   user,
+							Host:   host,
+							User:   user,
+							Source: "git-remote",
+						})
+					}
+				}
+			}
+		}
+
+		// Try gh auth status
+		ghOut, err := exec.Command("gh", "auth", "status").CombinedOutput()
+		if err == nil {
+			for _, line := range strings.Split(string(ghOut), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.Contains(line, "Logged in to") {
+					// e.g. "Logged in to github.com account username ..."
+					parts := strings.Fields(line)
+					for i, p := range parts {
+						if p == "to" && i+1 < len(parts) {
+							host := parts[i+1]
+							var user string
+							for j := i + 2; j < len(parts); j++ {
+								if parts[j] == "account" && j+1 < len(parts) {
+									user = parts[j+1]
+									break
+								}
+							}
+							if host != "" && user != "" {
+								key := "|" + host + "|" + user
+								if !seen[key] {
+									seen[key] = true
+									accounts = append(accounts, config.Account{
+										Name:   user,
+										Host:   host,
+										User:   user,
+										Source: "gh-cli",
+									})
+								}
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+
+		cfg.Accounts = accounts
+		_ = config.Save(cfg)
+		writeJSON(w, map[string]any{"accounts": accounts})
+	})
+
+	mux.HandleFunc("GET /api/projects/tree", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Query().Get("path")
+		if reqPath == "" {
+			http.Error(w, "path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(reqPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		entries, err := os.ReadDir(reqPath)
+		if err != nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		type entry struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"isDir"`
+			Size  int64  `json:"size,omitempty"`
+		}
+		var result []entry
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			ent := entry{Name: e.Name(), IsDir: e.IsDir()}
+			if !e.IsDir() {
+				ent.Size = info.Size()
+			}
+			result = append(result, ent)
+		}
+		sort.Slice(result, func(i, j int) bool {
+			if result[i].IsDir != result[j].IsDir {
+				return result[i].IsDir
+			}
+			return result[i].Name < result[j].Name
+		})
+		writeJSON(w, map[string]any{"path": reqPath, "entries": result})
+	})
+
+	mux.HandleFunc("GET /api/projects/readme", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Query().Get("path")
+		if reqPath == "" {
+			http.Error(w, "path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(reqPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		for _, name := range []string{"README.md", "README", "readme.md", "README.txt"} {
+			full := filepath.Join(reqPath, name)
+			info, err := os.Stat(full)
+			if err != nil || info.Size() > 128*1024 {
+				continue
+			}
+			data, err := os.ReadFile(full)
+			if err == nil {
+				result := map[string]any{"found": true, "name": name, "content": string(data)}
+				// Render markdown for .md files
+				if strings.HasSuffix(strings.ToLower(name), ".md") {
+					var buf bytes.Buffer
+					if err := md.Convert(data, &buf); err == nil {
+						result["html"] = buf.String()
+					}
+				}
+				writeJSON(w, result)
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"found": false})
+	})
+
+	// Serve images from project directories for README rendering
+	mux.HandleFunc("GET /api/projects/image", func(w http.ResponseWriter, r *http.Request) {
+		projPath := r.URL.Query().Get("project")
+		imgPath := r.URL.Query().Get("path")
+		if projPath == "" || imgPath == "" {
+			http.Error(w, "project and path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(projPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		// Resolve and validate the image path is within the project
+		full := filepath.Join(projPath, filepath.FromSlash(imgPath))
+		full = filepath.Clean(full)
+		if !strings.HasPrefix(full, filepath.Clean(projPath)+string(filepath.Separator)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		ct := mime.TypeByExtension(filepath.Ext(full))
+		if ct == "" || !strings.HasPrefix(ct, "image/") {
+			http.Error(w, "not an image", http.StatusBadRequest)
+			return
+		}
+		http.ServeFile(w, r, full)
 	})
 
 	mux.HandleFunc("GET /api/kaomoji", func(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +339,36 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			}
 		}
 		writeJSON(w, map[string]any{"faces": faces})
+	})
+
+	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(body.Path, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var cmd *exec.Cmd
+		switch runtime.GOOS {
+		case "darwin":
+			cmd = exec.Command("open", body.Path)
+		case "linux":
+			cmd = exec.Command("xdg-open", body.Path)
+		default:
+			cmd = exec.Command("explorer", body.Path)
+		}
+		if err := cmd.Start(); err != nil {
+			http.Error(w, "failed to open", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -134,5 +425,42 @@ func Start(webFS fs.FS, ready chan<- string) {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func isPathAllowed(p string, collections []string) bool {
+	clean := filepath.Clean(p)
+	for _, col := range collections {
+		colClean := filepath.Clean(col)
+		if clean == colClean || strings.HasPrefix(clean, colClean+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRemoteURL extracts host and user/org from a git remote URL.
+// Supports SSH (git@github.com:user/repo.git) and HTTPS (https://github.com/user/repo.git).
+func parseRemoteURL(raw string) (host, user string) {
+	// SSH: git@github.com:user/repo.git
+	if strings.Contains(raw, "@") && strings.Contains(raw, ":") {
+		at := strings.Index(raw, "@")
+		colon := strings.Index(raw[at:], ":") + at
+		host = raw[at+1 : colon]
+		path := raw[colon+1:]
+		path = strings.TrimSuffix(path, ".git")
+		if idx := strings.Index(path, "/"); idx >= 0 {
+			user = path[:idx]
+		}
+		return
+	}
+	// HTTPS: https://github.com/user/repo.git
+	raw = strings.TrimPrefix(raw, "https://")
+	raw = strings.TrimPrefix(raw, "http://")
+	parts := strings.SplitN(raw, "/", 3)
+	if len(parts) >= 2 {
+		host = parts[0]
+		user = parts[1]
+	}
+	return
 }

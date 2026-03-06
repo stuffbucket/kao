@@ -3,51 +3,116 @@ package projects
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 )
 
+// GitRemote represents a named git remote.
+type GitRemote struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// GitInfo holds git metadata extracted from a project's repo.
+type GitInfo struct {
+	Branch  string      `json:"branch"`
+	Remotes []GitRemote `json:"remotes"`
+	User    string      `json:"user,omitempty"`
+	Email   string      `json:"email,omitempty"`
+}
+
 // Project represents a discovered project directory.
 type Project struct {
-	Name        string  `json:"name"`
-	Path        string  `json:"path"`
-	ModifiedAt  string  `json:"modifiedAt"`
-	ModifiedAgo string  `json:"modifiedAgo"`
-	HasGit      bool    `json:"hasGit"`
-	Language    *string `json:"language"`
+	Name        string   `json:"name"`
+	Path        string   `json:"path"`
+	ModifiedAt  string   `json:"modifiedAt"`
+	ModifiedAgo string   `json:"modifiedAgo"`
+	HasGit      bool     `json:"hasGit"`
+	Language    *string  `json:"language"`
+	Git         *GitInfo `json:"git,omitempty"`
 }
 
 var extMap = map[string]string{
-	".swift": "Swift",
-	".ts":    "TypeScript",
-	".tsx":   "TypeScript",
-	".js":    "JavaScript",
-	".jsx":   "JavaScript",
-	".py":    "Python",
-	".rs":    "Rust",
-	".go":    "Go",
-	".rb":    "Ruby",
-	".java":  "Java",
-	".kt":    "Kotlin",
-	".c":     "C",
-	".cpp":   "C++",
-	".cs":    "C#",
-	".zig":   "Zig",
-	".lua":   "Lua",
-	".sh":    "Shell",
+	".swift":  "Swift",
+	".ts":     "TypeScript",
+	".tsx":    "TypeScript",
+	".js":     "JavaScript",
+	".jsx":    "JavaScript",
+	".mjs":    "JavaScript",
+	".cjs":    "JavaScript",
+	".py":     "Python",
+	".pyi":    "Python",
+	".rs":     "Rust",
+	".go":     "Go",
+	".rb":     "Ruby",
+	".java":   "Java",
+	".kt":     "Kotlin",
+	".kts":    "Kotlin",
+	".c":      "C",
+	".h":      "C",
+	".cpp":    "C++",
+	".cc":     "C++",
+	".cxx":    "C++",
+	".hpp":    "C++",
+	".cs":     "C#",
+	".zig":    "Zig",
+	".lua":    "Lua",
+	".sh":     "Shell",
+	".bash":   "Shell",
+	".zsh":    "Shell",
+	".fish":   "Shell",
+	".php":    "PHP",
+	".r":      "R",
+	".R":      "R",
+	".scala":  "Scala",
+	".clj":    "Clojure",
+	".ex":     "Elixir",
+	".exs":    "Elixir",
+	".erl":    "Erlang",
+	".hs":     "Haskell",
+	".ml":     "OCaml",
+	".nim":    "Nim",
+	".dart":   "Dart",
+	".vue":    "Vue",
+	".svelte": "Svelte",
+	".tf":     "Terraform",
+	".hcl":    "HCL",
+	".sql":    "SQL",
+	".proto":  "Protobuf",
+	".pl":     "Perl",
+	".m":      "Objective-C",
 }
 
 var markerFiles = map[string]string{
-	"Package.swift":  "Swift",
-	"Cargo.toml":     "Rust",
-	"go.mod":         "Go",
-	"package.json":   "JavaScript",
-	"pyproject.toml": "Python",
-	"setup.py":       "Python",
-	"Gemfile":        "Ruby",
-	"Makefile":       "Make",
+	"Package.swift":    "Swift",
+	"Cargo.toml":       "Rust",
+	"go.mod":           "Go",
+	"package.json":     "JavaScript",
+	"tsconfig.json":    "TypeScript",
+	"pyproject.toml":   "Python",
+	"setup.py":         "Python",
+	"requirements.txt": "Python",
+	"Gemfile":          "Ruby",
+	"Makefile":         "Make",
+	"CMakeLists.txt":   "C++",
+	"build.gradle":     "Java",
+	"build.gradle.kts": "Kotlin",
+	"pom.xml":          "Java",
+	"mix.exs":          "Elixir",
+	"Dockerfile":       "Docker",
+	"composer.json":    "PHP",
+	"pubspec.yaml":     "Dart",
+	"dune-project":     "OCaml",
+	"stack.yaml":       "Haskell",
+	"*.cabal":          "Haskell",
+	"Project.toml":     "Julia",
+	"build.zig":        "Zig",
+	"Rakefile":         "Ruby",
+	"flake.nix":        "Nix",
+	"main.tf":          "Terraform",
 }
 
 func guessLanguage(dir string) *string {
@@ -55,18 +120,69 @@ func guessLanguage(dir string) *string {
 	if err != nil {
 		return nil
 	}
+	// Marker files are authoritative — check them first
+	for _, e := range entries {
+		if lang, ok := markerFiles[e.Name()]; ok {
+			return &lang
+		}
+	}
 	for _, e := range entries {
 		ext := filepath.Ext(e.Name())
 		if lang, ok := extMap[ext]; ok {
 			return &lang
 		}
 	}
-	for _, e := range entries {
-		if lang, ok := markerFiles[e.Name()]; ok {
-			return &lang
+	return nil
+}
+
+// gitCmd runs a git command in the given directory and returns trimmed stdout.
+func gitCmd(dir string, args ...string) string {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ReadGitInfo extracts git metadata from a repo directory.
+func ReadGitInfo(dir string) *GitInfo {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return nil
+	}
+	info := &GitInfo{}
+
+	// Current branch
+	info.Branch = gitCmd(dir, "rev-parse", "--abbrev-ref", "HEAD")
+
+	// Remotes
+	remoteOut := gitCmd(dir, "remote", "-v")
+	seen := map[string]bool{}
+	for _, line := range strings.Split(remoteOut, "\n") {
+		parts := strings.Fields(line)
+		if len(parts) >= 2 && strings.HasSuffix(line, "(fetch)") {
+			name := parts[0]
+			if !seen[name] {
+				seen[name] = true
+				info.Remotes = append(info.Remotes, GitRemote{Name: name, URL: parts[1]})
+			}
 		}
 	}
-	return nil
+
+	// Local user config
+	info.User = gitCmd(dir, "config", "--local", "user.name")
+	info.Email = gitCmd(dir, "config", "--local", "user.email")
+
+	// Fall back to global if local is empty
+	if info.User == "" {
+		info.User = gitCmd(dir, "config", "user.name")
+	}
+	if info.Email == "" {
+		info.Email = gitCmd(dir, "config", "user.email")
+	}
+
+	return info
 }
 
 func relativeTime(t time.Time) string {
@@ -111,13 +227,19 @@ func Scan(collections []string) []Project {
 			}
 			gitDir := filepath.Join(fullPath, ".git")
 			_, gitErr := os.Stat(gitDir)
+			hasGit := gitErr == nil
+			var gitInfo *GitInfo
+			if hasGit {
+				gitInfo = ReadGitInfo(fullPath)
+			}
 			projects = append(projects, Project{
 				Name:        e.Name(),
 				Path:        fullPath,
 				ModifiedAt:  fi.ModTime().UTC().Format(time.RFC3339),
 				ModifiedAgo: relativeTime(fi.ModTime()),
-				HasGit:      gitErr == nil,
+				HasGit:      hasGit,
 				Language:    guessLanguage(fullPath),
+				Git:         gitInfo,
 			})
 		}
 	}

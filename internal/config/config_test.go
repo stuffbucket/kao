@@ -12,30 +12,36 @@ func TestDefaults(t *testing.T) {
 	if cfg.Port != 3945 {
 		t.Errorf("defaults().Port = %d, want 3945", cfg.Port)
 	}
-	if len(cfg.Collections) != 3 {
-		t.Errorf("defaults().Collections has %d entries, want 3", len(cfg.Collections))
+	if len(cfg.Locations) != 1 {
+		t.Errorf("defaults().Locations has %d entries, want 1", len(cfg.Locations))
+	}
+	if len(cfg.AllCollections()) != 3 {
+		t.Errorf("defaults().AllCollections() has %d entries, want 3", len(cfg.AllCollections()))
 	}
 }
 
 func TestMerge(t *testing.T) {
-	base := Config{Port: 3945, Collections: []string{"/a"}}
+	base := Config{
+		Port:      3945,
+		Locations: []Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{"/a"}}},
+	}
 
 	over := Config{Port: 4000}
 	got := merge(base, over)
 	if got.Port != 4000 {
 		t.Errorf("merge port = %d, want 4000", got.Port)
 	}
-	if len(got.Collections) != 1 || got.Collections[0] != "/a" {
-		t.Errorf("merge should preserve base collections, got %v", got.Collections)
+	if len(got.AllCollections()) != 1 || got.AllCollections()[0] != "/a" {
+		t.Errorf("merge should preserve base collections, got %v", got.AllCollections())
 	}
 
-	over2 := Config{Collections: []string{"/b", "/c"}}
+	over2 := Config{Locations: []Location{{ID: "x", DisplayName: "X", Type: "local", Collections: []string{"/b", "/c"}}}}
 	got2 := merge(base, over2)
 	if got2.Port != 3945 {
 		t.Errorf("merge should preserve base port, got %d", got2.Port)
 	}
-	if len(got2.Collections) != 2 {
-		t.Errorf("merge collections = %v, want [/b /c]", got2.Collections)
+	if len(got2.AllCollections()) != 2 {
+		t.Errorf("merge collections = %v, want [/b /c]", got2.AllCollections())
 	}
 
 	over3 := Config{Port: 0}
@@ -66,7 +72,11 @@ func TestSaveAndLoad(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath = filepath.Join(tmp, "config.json")
 
-	want := Config{Port: 5000, Collections: []string{"/x", "/y"}}
+	want := Config{
+		Port:      5000,
+		Locations: []Location{{ID: "local", DisplayName: "Test", Type: "local", Collections: []string{"/x", "/y"}}},
+		Starred:   []string{},
+	}
 	if err := Save(want); err != nil {
 		t.Fatalf("Save() error: %v", err)
 	}
@@ -90,8 +100,8 @@ func TestSaveAndLoad(t *testing.T) {
 	if got.Port != 5000 {
 		t.Errorf("Load() port = %d, want 5000", got.Port)
 	}
-	if len(got.Collections) != 2 {
-		t.Errorf("Load() collections = %v, want [/x /y]", got.Collections)
+	if len(got.AllCollections()) != 2 {
+		t.Errorf("Load() collections = %v, want 2 entries", got.AllCollections())
 	}
 }
 
@@ -99,7 +109,11 @@ func TestGetThreadSafe(t *testing.T) {
 	tmp := t.TempDir()
 	cfgPath = filepath.Join(tmp, "config.json")
 
-	want := Config{Port: 7777, Collections: []string{"/z"}}
+	want := Config{
+		Port:      7777,
+		Locations: []Location{{ID: "z", DisplayName: "Z", Type: "local", Collections: []string{"/z"}}},
+		Starred:   []string{},
+	}
 	_ = Save(want)
 
 	got := Get()
