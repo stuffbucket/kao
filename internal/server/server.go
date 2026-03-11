@@ -25,6 +25,7 @@ import (
 	chromahtml "github.com/alecthomas/chroma/v2/formatters/html"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/gorilla/websocket"
 	"github.com/yuin/goldmark"
 	highlighting "github.com/yuin/goldmark-highlighting/v2"
 	"github.com/yuin/goldmark/extension"
@@ -33,6 +34,7 @@ import (
 	"github.com/stuffbucket/kao/internal/config"
 	"github.com/stuffbucket/kao/internal/kaomoji"
 	"github.com/stuffbucket/kao/internal/projects"
+	"github.com/stuffbucket/kao/internal/terminal"
 )
 
 var md = goldmark.New(
@@ -46,6 +48,20 @@ var md = goldmark.New(
 		html.WithUnsafe(), // allow raw HTML in markdown
 	),
 )
+
+var wsUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool {
+		// Only allow connections from localhost.
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	},
+}
+
+// TermMgr is the shared terminal session manager.
+var TermMgr = terminal.NewManager()
 
 // NewMux creates the HTTP handler with all routes. Exported for testing.
 func NewMux(webFS fs.FS) *http.ServeMux {
@@ -426,6 +442,89 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			}
 		}
 		writeJSON(w, map[string]any{"faces": faces})
+	})
+
+	// WebSocket terminal endpoint.
+	mux.HandleFunc("GET /api/terminal", func(w http.ResponseWriter, r *http.Request) {
+		dir := r.URL.Query().Get("dir")
+		if dir == "" {
+			http.Error(w, "missing dir param", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(dir, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			http.Error(w, "not a directory", http.StatusBadRequest)
+			return
+		}
+
+		conn, err := wsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			log.Printf("WebSocket upgrade failed: %v", err)
+			return
+		}
+
+		sess, err := TermMgr.Get(dir)
+		if err != nil {
+			log.Printf("Terminal session failed for %s: %v", dir, err)
+			_ = conn.WriteMessage(websocket.TextMessage, []byte("Failed to start terminal: "+err.Error()))
+			_ = conn.Close()
+			return
+		}
+
+		done := make(chan struct{}, 2)
+
+		// PTY → WebSocket
+		go func() {
+			buf := make([]byte, 4096)
+			for {
+				n, err := sess.Read(buf)
+				if n > 0 {
+					if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
+						break
+					}
+				}
+				if err != nil {
+					break
+				}
+			}
+			done <- struct{}{}
+		}()
+
+		// WebSocket → PTY
+		go func() {
+			for {
+				msgType, msg, err := conn.ReadMessage()
+				if err != nil {
+					break
+				}
+				// Resize control: 0x01 prefix + JSON payload (sent as binary or text)
+				if len(msg) > 0 && msg[0] == 0x01 {
+					var size struct {
+						Cols uint16 `json:"cols"`
+						Rows uint16 `json:"rows"`
+					}
+					if json.Unmarshal(msg[1:], &size) == nil && size.Cols > 0 && size.Rows > 0 {
+						_ = sess.Resize(size.Rows, size.Cols)
+					}
+					continue
+				}
+				if msgType == websocket.TextMessage || msgType == websocket.BinaryMessage {
+					_, _ = sess.Write(msg)
+				}
+			}
+			done <- struct{}{}
+		}()
+
+		// Wait for either direction to end.
+		select {
+		case <-done:
+		case <-sess.Done():
+		}
+		_ = conn.Close()
 	})
 
 	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {

@@ -34,4 +34,7 @@ func main() {
 	addr := <-ready
 
 	tray.Run(addr)
+
+	// Tray exited — clean up terminal sessions.
+	server.TermMgr.CloseAll()
 }

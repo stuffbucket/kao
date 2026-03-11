@@ -6,8 +6,12 @@ import { faceFor, colorFor, esc, fileIcon } from "./util.js";
 const CHEVRON = `<svg class="pd-tree-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>`;
 
 let currentProject = null;
-let openTabs = [];       // [{id, label, projectPath}]
+let openTabs = [];       // [{id, label, project}]
 let activeTabId = null;
+
+// Terminal instances cached per project path.
+// Map<string, {term, socket, fit, observer}>
+const termCache = new Map();
 
 // ===== Navigation =====
 
@@ -18,37 +22,37 @@ export function openProject(project) {
 }
 
 function openProjectInternal(project) {
-  currentProject = project;
-  openTabs = [];
-  activeTabId = null;
   const app = document.querySelector(".app");
   const pd = document.getElementById("project-detail");
 
-  app.style.display = "none";
-  pd.style.display = "flex";
-  pd.style.opacity = "0";
-  pd.style.transform = "scale(0.98) translateY(6px)";
-  // Force reflow then animate in
-  pd.offsetHeight;
-  pd.style.transition = "opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)";
-  pd.style.opacity = "1";
-  pd.style.transform = "scale(1) translateY(0)";
+  if (pd.style.display !== "flex") {
+    app.style.display = "none";
+    pd.style.display = "flex";
+    pd.style.opacity = "0";
+    pd.style.transform = "scale(0.98) translateY(6px)";
+    pd.offsetHeight;
+    pd.style.transition = "opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.3s cubic-bezier(0.22, 1, 0.36, 1)";
+    pd.style.opacity = "1";
+    pd.style.transform = "scale(1) translateY(0)";
+  }
 
-  document.getElementById("pd-sidebar-title").textContent = project.name.toUpperCase();
-  document.getElementById("pd-status-lang").textContent = project.language || "";
-  document.getElementById("pd-status-branch").textContent = project.git?.branch || (project.hasGit ? "main" : "");
-
-  // Open a welcome tab for this project
+  // Add a welcome tab for this project (preserving existing tabs).
   const tabId = "welcome:" + project.path;
   if (!openTabs.find(t => t.id === tabId)) {
-    openTabs.push({ id: tabId, label: project.name, projectPath: project.path });
+    openTabs.push({ id: tabId, label: project.name, project });
   }
   activateTab(tabId);
-  loadFileTree(project.path);
-  loadTerminalHint(project);
 }
 
 export function closeDetail() {
+  // Tear down all cached terminals.
+  for (const entry of termCache.values()) {
+    if (entry.observer) entry.observer.disconnect();
+    if (entry.socket) entry.socket.close();
+    if (entry.term) entry.term.dispose();
+  }
+  termCache.clear();
+
   const pd = document.getElementById("project-detail");
   const app = document.querySelector(".app");
 
@@ -67,6 +71,23 @@ export function closeDetail() {
   }, 200);
 }
 
+// Navigate to the project list without destroying open tabs or terminals.
+function goHome() {
+  const pd = document.getElementById("project-detail");
+  const app = document.querySelector(".app");
+
+  pd.style.transition = "opacity 0.2s ease, transform 0.2s ease";
+  pd.style.opacity = "0";
+  pd.style.transform = "scale(0.98) translateY(6px)";
+
+  setTimeout(() => {
+    pd.style.display = "none";
+    pd.style.transition = "";
+    pd.style.transform = "";
+    app.style.display = "flex";
+  }, 200);
+}
+
 // ===== Tabs =====
 
 function activateTab(tabId) {
@@ -74,6 +95,18 @@ function activateTab(tabId) {
   renderTabs();
   const tab = openTabs.find(t => t.id === tabId);
   if (!tab) return;
+
+  // Switch project context if the tab belongs to a different project.
+  const tabProject = tab.project;
+  if (tabProject && (!currentProject || currentProject.path !== tabProject.path)) {
+    currentProject = tabProject;
+    document.getElementById("pd-sidebar-title").textContent = tabProject.name.toUpperCase();
+    document.getElementById("pd-status-lang").textContent = tabProject.language || "";
+    document.getElementById("pd-status-branch").textContent = tabProject.git?.branch || (tabProject.hasGit ? "main" : "");
+    loadFileTree(tabProject.path);
+    showTerminalForProject(tabProject);
+  }
+
   if (tab.id.startsWith("welcome:")) {
     if (currentProject) renderProjectWelcome(currentProject);
   } else if (tab.id.startsWith("file:")) {
@@ -100,12 +133,16 @@ function closeTab(tabId) {
 
 function renderTabs() {
   const bar = document.getElementById("pd-tabs");
+  // Show project name prefix when tabs span multiple projects.
+  const projectPaths = new Set(openTabs.map(t => t.project?.path).filter(Boolean));
+  const multiProject = projectPaths.size > 1;
   const tabs = openTabs.map(t => {
     const active = t.id === activeTabId ? " active" : "";
+    const prefix = multiProject && t.project ? `<span class="pd-tab-project">${esc(t.project.name)}</span>` : "";
     return `
       <div class="pd-tab${active}" data-tab-id="${esc(t.id)}">
         <span class="pd-tab-icon">\uD83D\uDCC4</span>
-        <span class="pd-tab-label">${esc(t.label)}</span>
+        ${prefix}<span class="pd-tab-label">${esc(t.label)}</span>
         <button class="pd-tab-close" data-tab-close="${esc(t.id)}" title="Close">&times;</button>
       </div>`;
   }).join("");
@@ -199,9 +236,120 @@ async function renderProjectWelcome(project) {
   }
 }
 
-function loadTerminalHint(project) {
+const TERM_THEME = {
+  background: "#1e1e2e",
+  foreground: "#cdd6f4",
+  cursor: "#f5e0dc",
+  selectionBackground: "#585b7066",
+  black: "#45475a",
+  red: "#f38ba8",
+  green: "#a6e3a1",
+  yellow: "#f9e2af",
+  blue: "#89b4fa",
+  magenta: "#f5c2e7",
+  cyan: "#94e2d5",
+  white: "#bac2de",
+  brightBlack: "#585b70",
+  brightRed: "#f38ba8",
+  brightGreen: "#a6e3a1",
+  brightYellow: "#f9e2af",
+  brightBlue: "#89b4fa",
+  brightMagenta: "#f5c2e7",
+  brightCyan: "#94e2d5",
+  brightWhite: "#a6adc8",
+};
+
+// Show (or create) the terminal instance for a project.
+// Each project gets its own xterm + WebSocket, cached in termCache.
+function showTerminalForProject(project) {
   const el = document.getElementById("pd-terminal");
-  el.innerHTML = `<span class="pd-term-prompt">user@kao</span> <span class="pd-term-dir">${esc(project.path)}</span>\n<span class="pd-term-prompt">$</span> <span class="pd-term-cursor">\u258B</span>`;
+
+  // Detach any currently-visible terminal without destroying it.
+  for (const [, entry] of termCache) {
+    if (entry.term.element?.parentNode === el) {
+      el.removeChild(entry.term.element);
+    }
+  }
+  el.innerHTML = "";
+
+  const key = project.path;
+  let entry = termCache.get(key);
+
+  if (entry) {
+    // Re-attach existing terminal.
+    el.appendChild(entry.term.element);
+    if (entry.fit) entry.fit.fit();
+    return;
+  }
+
+  // Create new terminal instance.
+  const XTerm = window.Terminal?.Terminal ?? window.Terminal;
+  const XFit = window.FitAddon?.FitAddon ?? window.FitAddon;
+  const XLinks = window.WebLinksAddon?.WebLinksAddon ?? window.WebLinksAddon;
+  if (!XTerm) {
+    el.textContent = "Terminal not available (xterm.js failed to load)";
+    return;
+  }
+
+  const term = new XTerm({
+    cursorBlink: true,
+    fontSize: 13,
+    fontFamily: '"SF Mono", "Fira Code", Menlo, monospace',
+    theme: TERM_THEME,
+  });
+
+  const fit = XFit ? new XFit() : null;
+  if (fit) term.loadAddon(fit);
+  if (XLinks) term.loadAddon(new XLinks());
+
+  term.open(el);
+  if (fit) fit.fit();
+
+  // WebSocket connection
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/api/terminal?dir=${encodeURIComponent(project.path)}`);
+  ws.binaryType = "arraybuffer";
+
+  ws.addEventListener("open", () => {
+    const resizeMsg = new Uint8Array([0x01, ...new TextEncoder().encode(JSON.stringify({ cols: term.cols, rows: term.rows }))]);
+    ws.send(resizeMsg);
+  });
+
+  ws.addEventListener("message", (ev) => {
+    if (ev.data instanceof ArrayBuffer) {
+      term.write(new Uint8Array(ev.data));
+    } else {
+      term.write(ev.data);
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    term.write("\r\n\x1b[90m[session ended]\x1b[0m\r\n");
+  });
+
+  term.onData((data) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(data);
+  });
+
+  term.onBinary((data) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      const buf = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) buf[i] = data.charCodeAt(i);
+      ws.send(buf);
+    }
+  });
+
+  term.onResize(({ cols, rows }) => {
+    if (ws.readyState === WebSocket.OPEN) {
+      const resizeMsg = new Uint8Array([0x01, ...new TextEncoder().encode(JSON.stringify({ cols, rows }))]);
+      ws.send(resizeMsg);
+    }
+  });
+
+  const observer = fit ? new ResizeObserver(() => fit.fit()) : null;
+  if (observer) observer.observe(el);
+
+  termCache.set(key, { term, socket: ws, fit, observer });
 }
 
 // ===== File Tree =====
@@ -246,7 +394,7 @@ function openFileTab(filePath, fileName) {
   navPush({ type: "file", filePath, fileName, project: currentProject });
   const tabId = "file:" + filePath;
   if (!openTabs.find(t => t.id === tabId)) {
-    openTabs.push({ id: tabId, label: fileName, filePath });
+    openTabs.push({ id: tabId, label: fileName, filePath, project: currentProject });
   }
   activateTab(tabId);
   updateNavButtons();
@@ -309,18 +457,18 @@ export function updateNavButtons() {
 export function initDetail() {
   // Nav chevrons on topbar
   document.getElementById("topbar-nav-back").addEventListener("click", () => {
-    if (!navBack()) closeDetail();
+    if (!navBack()) goHome();
   });
   document.getElementById("topbar-nav-forward").addEventListener("click", () => {
     navForward();
   });
 
-  // Home button in activity bar
-  document.getElementById("pd-btn-home").addEventListener("click", closeDetail);
+  // Home button — go back to project list, keep tabs alive
+  document.getElementById("pd-btn-home").addEventListener("click", goHome);
 
   // Escape key
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && currentProject) closeDetail();
+    if (e.key === "Escape" && currentProject) goHome();
   });
 
   // Tab bar: activate, close
@@ -385,19 +533,19 @@ export function initDetail() {
   // Sidebar resize handle
   initSidebarResize();
 
+  // Panel (terminal) resize handle
+  initPanelResize();
+
   // NavStack listener — handle project/file/section entries on back/forward
   onNav(entry => {
     if (entry.type === "section") {
-      // Close detail view if open
+      // Navigate back to project list, keep tabs alive.
       if (currentProject) {
         const pd = document.getElementById("project-detail");
         pd.style.display = "none";
         pd.style.transition = "";
         pd.style.transform = "";
         document.querySelector(".app").style.display = "flex";
-        currentProject = null;
-        openTabs = [];
-        activeTabId = null;
       }
     } else if (entry.type === "project") {
       openProjectInternal(entry.project);
@@ -407,7 +555,7 @@ export function initDetail() {
       }
       const tabId = "file:" + entry.filePath;
       if (!openTabs.find(t => t.id === tabId)) {
-        openTabs.push({ id: tabId, label: entry.fileName, filePath: entry.filePath });
+        openTabs.push({ id: tabId, label: entry.fileName, filePath: entry.filePath, project: entry.project });
       }
       activateTab(tabId);
     }
@@ -441,6 +589,42 @@ function initSidebarResize() {
     startW = sidebar.offsetWidth;
     handle.classList.add("dragging");
     document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("mouseup", onMouseUp);
+  });
+}
+
+function initPanelResize() {
+  const handle = document.getElementById("pd-panel-resize");
+  const panel = document.getElementById("pd-panel");
+  if (!handle || !panel) return;
+
+  let startY, startH;
+
+  function onMouseMove(e) {
+    const newH = Math.max(80, Math.min(startH + (startY - e.clientY), window.innerHeight * 0.7));
+    panel.style.height = newH + "px";
+    const active = currentProject && termCache.get(currentProject.path);
+    if (active?.fit) active.fit.fit();
+  }
+
+  function onMouseUp() {
+    handle.classList.remove("dragging");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    document.removeEventListener("mousemove", onMouseMove);
+    document.removeEventListener("mouseup", onMouseUp);
+    const active = currentProject && termCache.get(currentProject.path);
+    if (active?.fit) active.fit.fit();
+  }
+
+  handle.addEventListener("mousedown", e => {
+    e.preventDefault();
+    startY = e.clientY;
+    startH = panel.offsetHeight;
+    handle.classList.add("dragging");
+    document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);

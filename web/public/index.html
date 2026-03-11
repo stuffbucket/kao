@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kao</title>
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/vendor/xterm.css">
 </head>
 <body>
 
@@ -165,6 +166,7 @@
     </div>
     <div class="pd-editor" id="pd-editor"></div>
     <div class="pd-panel" id="pd-panel">
+      <div class="pd-panel-resize" id="pd-panel-resize"></div>
       <div class="pd-panel-tabs">
         <span class="pd-panel-tab active">TERMINAL</span>
       </div>
@@ -178,6 +180,9 @@
   </div>
 </div>
 
+<script src="/vendor/xterm.min.js"></script>
+<script src="/vendor/addon-fit.min.js"></script>
+<script src="/vendor/addon-web-links.min.js"></script>
 <script type="module" src="/js/app.js"></script>
 </body>
 </html>
