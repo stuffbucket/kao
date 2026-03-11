@@ -186,6 +186,85 @@ func ReadGitInfo(dir string) *GitInfo {
 	return info
 }
 
+// GitFileChange represents a single changed file in git status.
+type GitFileChange struct {
+	Path   string `json:"path"`
+	Status string `json:"status"` // "M", "A", "D", "R", "?", etc.
+}
+
+// GitStatus holds the full source control state for a project.
+type GitStatus struct {
+	HasGit    bool            `json:"hasGit"`
+	Branch    string          `json:"branch,omitempty"`
+	Remotes   []GitRemote     `json:"remotes,omitempty"`
+	Ahead     int             `json:"ahead"`
+	Behind    int             `json:"behind"`
+	Staged    []GitFileChange `json:"staged"`
+	Modified  []GitFileChange `json:"modified"`
+	Untracked []GitFileChange `json:"untracked"`
+}
+
+// ReadGitStatus returns a comprehensive git status for a directory.
+func ReadGitStatus(dir string) *GitStatus {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return &GitStatus{HasGit: false}
+	}
+	info := ReadGitInfo(dir)
+	gs := &GitStatus{
+		HasGit:    true,
+		Staged:    []GitFileChange{},
+		Modified:  []GitFileChange{},
+		Untracked: []GitFileChange{},
+	}
+	if info != nil {
+		gs.Branch = info.Branch
+		gs.Remotes = info.Remotes
+	}
+
+	// Ahead/behind counts
+	ab := gitCmd(dir, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
+	if ab != "" {
+		parts := strings.Fields(ab)
+		if len(parts) == 2 {
+			_, _ = fmt.Sscanf(parts[0], "%d", &gs.Ahead)
+			_, _ = fmt.Sscanf(parts[1], "%d", &gs.Behind)
+		}
+	}
+
+	// Porcelain status for staged / modified / untracked
+	out := gitCmd(dir, "status", "--porcelain", "-z")
+	if out == "" {
+		return gs
+	}
+	entries := strings.Split(out, "\000")
+	for _, e := range entries {
+		if len(e) < 3 {
+			continue
+		}
+		x, y := e[0], e[1]
+		path := e[3:]
+		if x == '?' {
+			gs.Untracked = append(gs.Untracked, GitFileChange{Path: path, Status: "?"})
+		} else {
+			if x != ' ' && x != '?' {
+				gs.Staged = append(gs.Staged, GitFileChange{Path: path, Status: string(x)})
+			}
+			if y != ' ' && y != '?' {
+				gs.Modified = append(gs.Modified, GitFileChange{Path: path, Status: string(y)})
+			}
+		}
+	}
+
+	return gs
+}
+
+// InitGit initializes a new git repository in the given directory.
+func InitGit(dir string) error {
+	cmd := exec.Command("git", "init")
+	cmd.Dir = dir
+	return cmd.Run()
+}
+
 func relativeTime(t time.Time) string {
 	d := time.Since(t)
 	switch {

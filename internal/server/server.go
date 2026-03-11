@@ -417,6 +417,42 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 		w.Write(data)
 	})
 
+	mux.HandleFunc("GET /api/projects/git", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Query().Get("path")
+		if reqPath == "" {
+			http.Error(w, "path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(reqPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		writeJSON(w, projects.ReadGitStatus(reqPath))
+	})
+
+	mux.HandleFunc("POST /api/projects/git/init", func(w http.ResponseWriter, r *http.Request) {
+		reqPath := r.URL.Query().Get("path")
+		if reqPath == "" {
+			http.Error(w, "path required", http.StatusBadRequest)
+			return
+		}
+		cfg := config.Get()
+		if !isPathAllowed(reqPath, cfg.AllCollections()) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if fi, err := os.Stat(reqPath); err != nil || !fi.IsDir() {
+			http.Error(w, "not a directory", http.StatusBadRequest)
+			return
+		}
+		if err := projects.InitGit(reqPath); err != nil {
+			http.Error(w, "git init failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, projects.ReadGitStatus(reqPath))
+	})
+
 	mux.HandleFunc("GET /api/kaomoji", func(w http.ResponseWriter, r *http.Request) {
 		mood := r.URL.Query().Get("mood")
 		if mood != "" {

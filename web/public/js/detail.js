@@ -1,6 +1,6 @@
 // ===== Project detail view (VS Code-like) =====
 
-import { fetchTree, fetchReadme, fetchFile, nav, navPush, navBack, navForward, onNav } from "./state.js";
+import { fetchTree, fetchReadme, fetchFile, fetchGitStatus, initGitRepo, nav, navPush, navBack, navForward, onNav } from "./state.js";
 import { faceFor, colorFor, esc, fileIcon } from "./util.js";
 
 const CHEVRON = `<svg class="pd-tree-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>`;
@@ -12,6 +12,9 @@ let activeTabId = null;
 // Terminal instances cached per project path.
 // Map<string, {term, socket, fit, observer}>
 const termCache = new Map();
+
+// Active sidebar panel: "explorer" or "git"
+let activeSidebarPanel = "explorer";
 
 // ===== Navigation =====
 
@@ -100,10 +103,15 @@ function activateTab(tabId) {
   const tabProject = tab.project;
   if (tabProject && (!currentProject || currentProject.path !== tabProject.path)) {
     currentProject = tabProject;
-    document.getElementById("pd-sidebar-title").textContent = tabProject.name.toUpperCase();
+    document.getElementById("pd-sidebar-title").textContent =
+      activeSidebarPanel === "git" ? "SOURCE CONTROL" : tabProject.name.toUpperCase();
     document.getElementById("pd-status-lang").textContent = tabProject.language || "";
     document.getElementById("pd-status-branch").textContent = tabProject.git?.branch || (tabProject.hasGit ? "main" : "");
-    loadFileTree(tabProject.path);
+    if (activeSidebarPanel === "git") {
+      loadGitPanel(tabProject.path);
+    } else {
+      loadFileTree(tabProject.path);
+    }
     showTerminalForProject(tabProject);
   }
 
@@ -443,6 +451,149 @@ async function toggleTreeDir(node, dirPath, depth) {
   } catch (_) {}
 }
 
+// ===== Source Control (Git) Panel =====
+
+function switchSidebarPanel(panel) {
+  activeSidebarPanel = panel;
+  const explorerBtn = document.getElementById("pd-btn-explorer");
+  const gitBtn = document.getElementById("pd-btn-git");
+  const title = document.getElementById("pd-sidebar-title");
+  const tree = document.getElementById("pd-tree");
+
+  explorerBtn.classList.toggle("active", panel === "explorer");
+  gitBtn.classList.toggle("active", panel === "git");
+
+  if (panel === "explorer") {
+    title.textContent = currentProject ? currentProject.name.toUpperCase() : "EXPLORER";
+    if (currentProject) loadFileTree(currentProject.path);
+  } else {
+    title.textContent = "SOURCE CONTROL";
+    if (currentProject) loadGitPanel(currentProject.path);
+  }
+}
+
+async function loadGitPanel(dirPath) {
+  const el = document.getElementById("pd-tree");
+  el.innerHTML = `<div class="pd-tree-loading">Loading…</div>`;
+  try {
+    const data = await fetchGitStatus(dirPath);
+    renderGitPanel(el, data, dirPath);
+  } catch (_) {
+    el.innerHTML = `<div class="pd-tree-loading">Failed to load git status</div>`;
+  }
+}
+
+function renderGitPanel(el, data, dirPath) {
+  el.innerHTML = "";
+
+  if (!data.hasGit) {
+    el.innerHTML = `
+      <div class="pd-git-empty">
+        <div class="pd-git-empty-icon">
+          <svg width="48" height="48" viewBox="0 0 16 16" fill="currentColor" opacity="0.3"><path d="M14.1 7.5l-5.6-5.6a1.5 1.5 0 00-2.1 0L4.5 3.8 6 5.3a1.5 1.5 0 011.8 1.8l1.5 1.5a1.5 1.5 0 11-.7.7L7.2 7.9v3.6a1.5 1.5 0 11-1-0V7.5a1.5 1.5 0 01-.8-2L4 4.1 1.9 6.4a1.5 1.5 0 000 2.1l5.6 5.6a1.5 1.5 0 002.1 0l4.5-4.5a1.5 1.5 0 000-2.1z"/></svg>
+        </div>
+        <div class="pd-git-empty-msg">This project is not a git repository.</div>
+        <button class="pd-git-init-btn" id="pd-git-init-btn">Initialize Repository</button>
+      </div>`;
+    document.getElementById("pd-git-init-btn").addEventListener("click", async () => {
+      try {
+        const result = await initGitRepo(dirPath);
+        renderGitPanel(el, result, dirPath);
+      } catch (err) {
+        el.innerHTML = `<div class="pd-tree-loading">Failed to initialize repository</div>`;
+      }
+    });
+    return;
+  }
+
+  // Branch header
+  const branchEl = document.createElement("div");
+  branchEl.className = "pd-git-branch";
+  let branchText = data.branch || "HEAD";
+  if (data.ahead > 0 || data.behind > 0) {
+    const parts = [];
+    if (data.ahead > 0) parts.push(`↑${data.ahead}`);
+    if (data.behind > 0) parts.push(`↓${data.behind}`);
+    branchText += ` ${parts.join(" ")}`;
+  }
+  branchEl.innerHTML = `<svg class="pd-git-branch-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="3.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="12.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 5v6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg> ${esc(branchText)}`;
+  el.appendChild(branchEl);
+
+  const totalChanges = data.staged.length + data.modified.length + data.untracked.length;
+
+  if (totalChanges === 0) {
+    const clean = document.createElement("div");
+    clean.className = "pd-git-clean";
+    clean.textContent = "No changes";
+    el.appendChild(clean);
+    return;
+  }
+
+  // Render change sections
+  if (data.staged.length > 0) {
+    el.appendChild(renderGitSection("Staged Changes", data.staged, "staged"));
+  }
+  if (data.modified.length > 0) {
+    el.appendChild(renderGitSection("Changes", data.modified, "modified"));
+  }
+  if (data.untracked.length > 0) {
+    el.appendChild(renderGitSection("Untracked", data.untracked, "untracked"));
+  }
+
+  // Refresh button
+  const refresh = document.createElement("button");
+  refresh.className = "pd-git-refresh";
+  refresh.title = "Refresh";
+  refresh.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a6 6 0 0110.9-3.5M14 2v4h-4"/><path d="M14 8a6 6 0 01-10.9 3.5M2 14v-4h4"/></svg>`;
+  refresh.addEventListener("click", () => loadGitPanel(dirPath));
+  // Insert refresh at top right of the section
+  branchEl.style.position = "relative";
+  refresh.style.position = "absolute";
+  refresh.style.right = "8px";
+  refresh.style.top = "50%";
+  refresh.style.transform = "translateY(-50%)";
+  branchEl.appendChild(refresh);
+}
+
+function renderGitSection(title, files, type) {
+  const section = document.createElement("div");
+  section.className = "pd-git-section";
+
+  const header = document.createElement("div");
+  header.className = "pd-git-section-header";
+  header.innerHTML = `<span>${esc(title)}</span><span class="pd-git-count">${files.length}</span>`;
+  section.appendChild(header);
+
+  for (const f of files) {
+    const row = document.createElement("div");
+    row.className = "pd-git-file";
+
+    const statusClass = {
+      "M": "modified", "A": "added", "D": "deleted", "R": "renamed",
+      "?": "untracked", "U": "unmerged",
+    }[f.status] || "modified";
+
+    const fileName = f.path.includes("/") ? f.path.split("/").pop() : f.path;
+    const dirName = f.path.includes("/") ? f.path.substring(0, f.path.lastIndexOf("/")) : "";
+
+    row.innerHTML = `
+      <span class="pd-git-file-icon">${fileIcon(fileName)}</span>
+      <span class="pd-git-file-name">${esc(fileName)}</span>
+      ${dirName ? `<span class="pd-git-file-dir">${esc(dirName)}</span>` : ""}
+      <span class="pd-git-file-badge pd-git-${statusClass}">${esc(f.status)}</span>`;
+
+    row.addEventListener("click", () => {
+      if (currentProject) {
+        openFileTab(currentProject.path + "/" + f.path, fileName);
+      }
+    });
+
+    section.appendChild(row);
+  }
+
+  return section;
+}
+
 // ===== Nav button state =====
 
 export function updateNavButtons() {
@@ -465,6 +616,10 @@ export function initDetail() {
 
   // Home button — go back to project list, keep tabs alive
   document.getElementById("pd-btn-home").addEventListener("click", goHome);
+
+  // Activity bar: explorer / git toggle
+  document.getElementById("pd-btn-explorer").addEventListener("click", () => switchSidebarPanel("explorer"));
+  document.getElementById("pd-btn-git").addEventListener("click", () => switchSidebarPanel("git"));
 
   // Escape key
   document.addEventListener("keydown", e => {

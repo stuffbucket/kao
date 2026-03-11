@@ -72,6 +72,17 @@ export async function fetchFile(filePath) {
   return res.json();
 }
 
+export async function fetchGitStatus(dirPath) {
+  const res = await fetch(`/api/projects/git?path=${encodeURIComponent(dirPath)}`);
+  return res.json();
+}
+
+export async function initGitRepo(dirPath) {
+  const res = await fetch(`/api/projects/git/init?path=${encodeURIComponent(dirPath)}`, { method: "POST" });
+  if (!res.ok) throw new Error("git init failed");
+  return res.json();
+}
+
 // -- NavStack --
 export const nav = { stack: [], index: -1, _suppressed: false };
 const _navListeners = [];
