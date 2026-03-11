@@ -1,7 +1,7 @@
 // ===== Project detail view (VS Code-like) =====
 
 import { fetchTree, fetchReadme, fetchFile, nav, navPush, navBack, navForward, onNav } from "./state.js";
-import { faceFor, colorFor, esc, fileIcon, agentIcon } from "./util.js";
+import { faceFor, colorFor, esc, fileIcon } from "./util.js";
 
 const CHEVRON = `<svg class="pd-tree-chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>`;
 
@@ -100,13 +100,10 @@ function closeTab(tabId) {
 
 function renderTabs() {
   const bar = document.getElementById("pd-tabs");
-  const agents = currentProject?.agents || [];
-  const agentHtml = agents.map(a => agentIcon(a)).join("");
   const tabs = openTabs.map(t => {
     const active = t.id === activeTabId ? " active" : "";
     return `
       <div class="pd-tab${active}" data-tab-id="${esc(t.id)}">
-        ${agentHtml ? `<span class="pd-tab-agents">${agentHtml}</span>` : ""}
         <span class="pd-tab-icon">\uD83D\uDCC4</span>
         <span class="pd-tab-label">${esc(t.label)}</span>
         <button class="pd-tab-close" data-tab-close="${esc(t.id)}" title="Close">&times;</button>
@@ -318,6 +315,9 @@ export function initDetail() {
     navForward();
   });
 
+  // Home button in activity bar
+  document.getElementById("pd-btn-home").addEventListener("click", closeDetail);
+
   // Escape key
   document.addEventListener("keydown", e => {
     if (e.key === "Escape" && currentProject) closeDetail();
@@ -350,14 +350,11 @@ export function initDetail() {
     const path = currentProject.path;
 
     if (action === "vscode") {
-      window.open("vscode://file" + encodeURI(path), "_self");
+      fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, target: "editor" }) }).catch(() => {});
     } else if (action === "terminal") {
-      navigator.clipboard.writeText("cd " + path).catch(() => {});
-      const orig = btn.innerHTML;
-      btn.textContent = "Copied cd command!";
-      setTimeout(() => { btn.innerHTML = orig; }, 1500);
+      fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, target: "terminal" }) }).catch(() => {});
     } else if (action === "finder") {
-      fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) }).catch(() => {});
+      fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, target: "finder" }) }).catch(() => {});
     } else if (action === "copy") {
       navigator.clipboard.writeText(path).catch(() => {});
       const orig = btn.innerHTML;

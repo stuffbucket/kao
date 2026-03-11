@@ -23,12 +23,14 @@ export async function loadConfig() {
 }
 
 export async function loadProjects() {
-  const res = await fetch("/api/projects");
-  const data = await res.json();
-  state.allProjects = data.projects;
-  state.allCollections = data.collections;
-  state.locations = data.locations || [];
-  state.starred = data.starred || [];
+  try {
+    const res = await fetch("/api/projects");
+    const data = await res.json();
+    state.allProjects = data.projects;
+    state.allCollections = data.collections;
+    state.locations = data.locations || [];
+    state.starred = data.starred || [];
+  } catch (_) {}
 }
 
 export async function saveConfig(cfg) {

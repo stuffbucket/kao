@@ -277,21 +277,22 @@ func TestParseRemoteURL(t *testing.T) {
 		raw      string
 		wantHost string
 		wantUser string
+		wantRepo string
 	}{
-		{"git@github.com:user/repo.git", "github.com", "user"},
-		{"git@github.com:org/repo", "github.com", "org"},
-		{"git@gitlab.com:team/project.git", "gitlab.com", "team"},
-		{"https://github.com/user/repo.git", "github.com", "user"},
-		{"https://github.com/org/repo", "github.com", "org"},
-		{"http://gitlab.com/team/project.git", "gitlab.com", "team"},
-		{"https://github.com/user", "github.com", "user"},
-		{"", "", ""},
+		{"git@github.com:user/repo.git", "github.com", "user", "repo"},
+		{"git@github.com:org/repo", "github.com", "org", "repo"},
+		{"git@gitlab.com:team/project.git", "gitlab.com", "team", "project"},
+		{"https://github.com/user/repo.git", "github.com", "user", "repo"},
+		{"https://github.com/org/repo", "github.com", "org", "repo"},
+		{"http://gitlab.com/team/project.git", "gitlab.com", "team", "project"},
+		{"https://github.com/user", "github.com", "user", ""},
+		{"", "", "", ""},
 	}
 	for _, tt := range tests {
-		host, user := parseRemoteURL(tt.raw)
-		if host != tt.wantHost || user != tt.wantUser {
-			t.Errorf("parseRemoteURL(%q) = (%q, %q), want (%q, %q)",
-				tt.raw, host, user, tt.wantHost, tt.wantUser)
+		host, user, repo := parseRemoteURL(tt.raw)
+		if host != tt.wantHost || user != tt.wantUser || repo != tt.wantRepo {
+			t.Errorf("parseRemoteURL(%q) = (%q, %q, %q), want (%q, %q, %q)",
+				tt.raw, host, user, repo, tt.wantHost, tt.wantUser, tt.wantRepo)
 		}
 	}
 }

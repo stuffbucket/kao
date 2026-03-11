@@ -10,11 +10,14 @@ import (
 	"github.com/stuffbucket/kao/internal/tray"
 )
 
+var version = "dev"
+
 //go:embed web/public/*
 var webAssets embed.FS
 
 func main() {
 	log.SetFlags(log.Ltime)
+	log.Printf("Kao %s starting", version)
 
 	if _, err := config.Load(); err != nil {
 		log.Fatalf("Failed to load config: %v", err)

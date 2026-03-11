@@ -13,7 +13,7 @@ APP_SIGN_ID ?= $(shell \
 PKG_SIGN_ID ?= $(shell security find-identity -v | grep -o '"Developer ID Installer:[^"]*"' | \
 	head -1 | tr -d '"')
 
-.PHONY: help setup lint fmt test cover build run sign dmg pkg install uninstall release clean
+.PHONY: help setup lint fmt test cover build run sign dmg pkg install uninstall release build-linux build-windows build-all clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -114,13 +114,29 @@ release: ## Create a release (push a tag: make release TAG=v0.1.0)
 	@git push origin $(TAG)
 	@echo "Tag $(TAG) pushed — CI will build, sign, notarize, and publish."
 
-build-all: ## Cross-compile for all platforms
+build-linux: ## Build for Linux (requires gtk3 + appindicator headers)
+	@echo "Building $(BINARY) for Linux..."
+	@CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=$(VERSION)" \
+		-o dist/$(BINARY)-linux-amd64 .
+	@echo "Built: dist/$(BINARY)-linux-amd64"
+
+build-windows: ## Build for Windows (requires mingw-w64)
+	@echo "Building $(BINARY) for Windows..."
+	@CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc \
+		go build -ldflags="-s -w -H windowsgui -X main.version=$(VERSION)" \
+		-o dist/$(BINARY)-windows-amd64.exe .
+	@echo "Built: dist/$(BINARY)-windows-amd64.exe"
+
+build-all: ## Build for all platforms (native build recommended per-platform)
 	@echo "Building for all platforms..."
-	@GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o dist/$(BINARY)-darwin-arm64 .
-	@GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w" -o dist/$(BINARY)-darwin-amd64 .
-	@GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o dist/$(BINARY)-linux-amd64 .
-	@GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H windowsgui" -o dist/$(BINARY)-windows-amd64.exe .
-	@echo "Built all targets in dist/"
+	@GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 go build -ldflags="-s -w -X main.version=$(VERSION)" \
+		-o dist/$(BINARY)-darwin-arm64 .
+	@GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -ldflags="-s -w -X main.version=$(VERSION)" \
+		-o dist/$(BINARY)-darwin-amd64 .
+	@echo "Built macOS targets in dist/"
+	@echo "Note: Linux and Windows targets require native builds or cross-toolchains."
+	@echo "  Linux:   sudo apt install libgtk-3-dev libayatana-appindicator3-dev gcc"
+	@echo "  Windows: install mingw-w64 and run: make build-windows"
 
 clean: ## Clean build artifacts
 	@rm -rf dist

@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,7 +161,7 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 				}
 			}
 			for _, remote := range gi.Remotes {
-				host, user := parseRemoteURL(remote.URL)
+				host, user, _ := parseRemoteURL(remote.URL)
 				if host != "" && user != "" {
 					key := "|" + host + "|" + user
 					if !seen[key] {
@@ -176,39 +177,23 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			}
 		}
 
-		// Try gh auth status
-		ghOut, err := exec.Command("gh", "auth", "status").CombinedOutput()
+		// Try gh auth status --active with JSON output for structured parsing.
+		ghOut, err := exec.Command("gh", "auth", "status", "--active", "--json", "user,host").CombinedOutput()
 		if err == nil {
-			for _, line := range strings.Split(string(ghOut), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.Contains(line, "Logged in to") {
-					// e.g. "Logged in to github.com account username ..."
-					parts := strings.Fields(line)
-					for i, p := range parts {
-						if p == "to" && i+1 < len(parts) {
-							host := parts[i+1]
-							var user string
-							for j := i + 2; j < len(parts); j++ {
-								if parts[j] == "account" && j+1 < len(parts) {
-									user = parts[j+1]
-									break
-								}
-							}
-							if host != "" && user != "" {
-								key := "|" + host + "|" + user
-								if !seen[key] {
-									seen[key] = true
-									accounts = append(accounts, config.Account{
-										Name:   user,
-										Host:   host,
-										User:   user,
-										Source: "gh-cli",
-									})
-								}
-							}
-							break
-						}
-					}
+			var ghStatus struct {
+				User string `json:"user"`
+				Host string `json:"host"`
+			}
+			if json.Unmarshal(ghOut, &ghStatus) == nil && ghStatus.Host != "" && ghStatus.User != "" {
+				key := "|" + ghStatus.Host + "|" + ghStatus.User
+				if !seen[key] {
+					seen[key] = true
+					accounts = append(accounts, config.Account{
+						Name:   ghStatus.User,
+						Host:   ghStatus.Host,
+						User:   ghStatus.User,
+						Source: "gh-cli",
+					})
 				}
 			}
 		}
@@ -324,7 +309,6 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 		result := map[string]any{"content": content, "html": ""}
 
 		// Syntax highlight using Chroma
-		ext := filepath.Ext(reqPath)
 		lexer := lexers.Match(filepath.Base(reqPath))
 		if lexer == nil {
 			lexer = lexers.Fallback
@@ -344,7 +328,6 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			}
 		}
 		result["language"] = lexer.Config().Name
-		_ = ext // used above in Match fallback
 
 		writeJSON(w, result)
 	})
@@ -448,7 +431,8 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Target string `json:"target"` // "finder" (default), "editor", "terminal"
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -459,14 +443,51 @@ func NewMux(webFS fs.FS) *http.ServeMux {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// Validate the path exists and is a directory before shelling out
+		if fi, err := os.Stat(body.Path); err != nil || !fi.IsDir() {
+			http.Error(w, "not a directory", http.StatusBadRequest)
+			return
+		}
 		var cmd *exec.Cmd
-		switch runtime.GOOS {
-		case "darwin":
-			cmd = exec.Command("open", body.Path)
-		case "linux":
-			cmd = exec.Command("xdg-open", body.Path)
-		default:
-			cmd = exec.Command("explorer", body.Path)
+		switch body.Target {
+		case "editor":
+			cmd = exec.Command("code", body.Path)
+		case "terminal":
+			switch runtime.GOOS {
+			case "darwin":
+				cmd = exec.Command("open", "-a", "Terminal", body.Path)
+			case "linux":
+				type termDef struct {
+					bin  string
+					args []string
+				}
+				terms := []termDef{
+					{"gnome-terminal", []string{"--working-directory=" + body.Path}},
+					{"konsole", []string{"--workdir", body.Path}},
+					{"xfce4-terminal", []string{"--default-working-directory", body.Path}},
+				}
+				for _, t := range terms {
+					if _, err := exec.LookPath(t.bin); err == nil {
+						cmd = exec.Command(t.bin, t.args...)
+						break
+					}
+				}
+				if cmd == nil {
+					http.Error(w, "no supported terminal emulator found", http.StatusInternalServerError)
+					return
+				}
+			default:
+				cmd = exec.Command("cmd", "/c", "start", "cmd", "/k", "cd", "/d", body.Path)
+			}
+		default: // "finder" or empty
+			switch runtime.GOOS {
+			case "darwin":
+				cmd = exec.Command("open", body.Path)
+			case "linux":
+				cmd = exec.Command("xdg-open", body.Path)
+			default:
+				cmd = exec.Command("explorer", body.Path)
+			}
 		}
 		if err := cmd.Start(); err != nil {
 			http.Error(w, "failed to open", http.StatusInternalServerError)
@@ -548,42 +569,28 @@ func cacheKeyFor(project, imgPath string) string {
 // buildRawImageURL converts a git remote URL to a raw content URL for fetching images.
 // Supports github.com, gitlab.com, and bitbucket.org.
 func buildRawImageURL(remoteURL, branch, path string) string {
-	host, user := parseRemoteURL(remoteURL)
-	if host == "" || user == "" {
-		return ""
-	}
-	// Extract repo name
-	var repo string
-	raw := remoteURL
-	if strings.Contains(raw, "@") && strings.Contains(raw, ":") {
-		at := strings.Index(raw, "@")
-		colon := strings.Index(raw[at:], ":") + at
-		p := raw[colon+1:]
-		p = strings.TrimSuffix(p, ".git")
-		if idx := strings.Index(p, "/"); idx >= 0 {
-			repo = p[idx+1:]
-		}
-	} else {
-		raw = strings.TrimPrefix(raw, "https://")
-		raw = strings.TrimPrefix(raw, "http://")
-		parts := strings.SplitN(raw, "/", 4)
-		if len(parts) >= 3 {
-			repo = strings.TrimSuffix(parts[2], ".git")
-		}
-	}
-	if repo == "" {
+	host, user, repo := parseRemoteURL(remoteURL)
+	if host == "" || user == "" || repo == "" {
 		return ""
 	}
 
 	path = strings.TrimPrefix(path, "/")
+	eu := url.PathEscape(user)
+	er := url.PathEscape(repo)
+	eb := url.PathEscape(branch)
+	parts := strings.Split(path, "/")
+	for i, s := range parts {
+		parts[i] = url.PathEscape(s)
+	}
+	ep := strings.Join(parts, "/")
 
 	switch {
 	case strings.Contains(host, "github.com"):
-		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", user, repo, branch, path)
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", eu, er, eb, ep)
 	case strings.Contains(host, "gitlab.com"):
-		return fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/%s/%s", user, repo, branch, path)
+		return fmt.Sprintf("https://gitlab.com/%s/%s/-/raw/%s/%s", eu, er, eb, ep)
 	case strings.Contains(host, "bitbucket.org"):
-		return fmt.Sprintf("https://bitbucket.org/%s/%s/raw/%s/%s", user, repo, branch, path)
+		return fmt.Sprintf("https://bitbucket.org/%s/%s/raw/%s/%s", eu, er, eb, ep)
 	default:
 		return ""
 	}
@@ -591,6 +598,12 @@ func buildRawImageURL(remoteURL, branch, path string) string {
 
 var remoteImageClient = &http.Client{
 	Timeout: 10 * time.Second,
+	CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("stopped after 5 redirects")
+		}
+		return nil
+	},
 }
 
 const maxRemoteImageSize = 10 << 20 // 10 MB
@@ -622,9 +635,9 @@ func isPathAllowed(p string, collections []string) bool {
 	return false
 }
 
-// parseRemoteURL extracts host and user/org from a git remote URL.
+// parseRemoteURL extracts host, user/org, and repo from a git remote URL.
 // Supports SSH (git@github.com:user/repo.git) and HTTPS (https://github.com/user/repo.git).
-func parseRemoteURL(raw string) (host, user string) {
+func parseRemoteURL(raw string) (host, user, repo string) {
 	// SSH: git@github.com:user/repo.git
 	if strings.Contains(raw, "@") && strings.Contains(raw, ":") {
 		at := strings.Index(raw, "@")
@@ -634,16 +647,20 @@ func parseRemoteURL(raw string) (host, user string) {
 		path = strings.TrimSuffix(path, ".git")
 		if idx := strings.Index(path, "/"); idx >= 0 {
 			user = path[:idx]
+			repo = path[idx+1:]
 		}
 		return
 	}
 	// HTTPS: https://github.com/user/repo.git
 	raw = strings.TrimPrefix(raw, "https://")
 	raw = strings.TrimPrefix(raw, "http://")
-	parts := strings.SplitN(raw, "/", 3)
+	parts := strings.SplitN(raw, "/", 4)
 	if len(parts) >= 2 {
 		host = parts[0]
 		user = parts[1]
+	}
+	if len(parts) >= 3 {
+		repo = strings.TrimSuffix(parts[2], ".git")
 	}
 	return
 }

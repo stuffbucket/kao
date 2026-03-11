@@ -16,21 +16,55 @@ function filtered() {
     list = list.filter(p => isStarred(p.path));
   } else if (state.filter === "git") {
     list = list.filter(p => p.hasGit);
+  } else if (state.filter.startsWith("location:")) {
+    const locId = state.filter.slice(9);
+    const loc = state.locations.find(l => l.id === locId);
+    if (loc) {
+      list = list.filter(p => loc.collections.some(c => p.path.startsWith(c + "/")));
+    }
   } else if (state.filter.startsWith("collection:")) {
     const col = state.filter.slice(11);
     list = list.filter(p => p.path.startsWith(col + "/"));
-  }
-  if (state.searchQuery) {
-    const q = state.searchQuery.toLowerCase();
-    list = list.filter(p =>
-      p.name.toLowerCase().includes(q) ||
-      (p.language && p.language.toLowerCase().includes(q))
-    );
   }
   if (state.sortMode === "alpha") {
     list = [...list].sort((a, b) => a.name.localeCompare(b.name));
   }
   return list;
+}
+
+function applySearch() {
+  const q = state.searchQuery.toLowerCase();
+  const gridEl = document.getElementById("card-grid");
+  const listEl = document.getElementById("list-view");
+  const emptyEl = document.getElementById("empty");
+  const sectionEl = document.getElementById("grid-section");
+  const labelEl = document.getElementById("section-label");
+  let visible = 0;
+
+  for (const el of [gridEl, listEl]) {
+    for (const node of el.querySelectorAll("[data-path]")) {
+      const path = node.dataset.path;
+      const p = state.allProjects.find(pr => pr.path === path);
+      const match = !q || (p && (
+        p.name.toLowerCase().includes(q) ||
+        (p.language && p.language.toLowerCase().includes(q))
+      ));
+      node.style.display = match ? "" : "none";
+      if (match && el === gridEl) visible++;
+    }
+  }
+
+  if (visible === 0 && q) {
+    emptyEl.style.display = "flex";
+    sectionEl.style.display = "none";
+    emptyEl.innerHTML = `
+      <div class="face">\uFF08\uFF5E\uFE4F\uFF5E\uFF09</div>
+      <div class="msg">No projects found</div>`;
+  } else {
+    emptyEl.style.display = visible === 0 ? "flex" : "none";
+    sectionEl.style.display = visible === 0 ? "none" : "block";
+    labelEl.textContent = `${visible} project${visible !== 1 ? "s" : ""}`;
+  }
 }
 
 // --- Sidebar rendering ---
@@ -52,8 +86,9 @@ function renderLocations() {
     const color = LOCATION_COLORS[i % LOCATION_COLORS.length];
     const initials = loc.displayName.slice(0, 2).toUpperCase();
     const badge = loc.type === "cloud" ? "cloud" : "local";
+    const active = state.filter === "location:" + loc.id ? " active" : "";
     return `
-      <div class="sidebar-location" data-location-id="${esc(loc.id)}">
+      <div class="sidebar-location${active}" data-location-id="${esc(loc.id)}" data-location-filter="${esc(loc.id)}">
         <div class="sidebar-location-avatar" style="background:${color}">${esc(initials)}</div>
         <span class="sidebar-location-name">${esc(loc.displayName)}</span>
         <span class="sidebar-location-badge">${badge}</span>
@@ -132,6 +167,8 @@ export function render() {
 
   gridEl.classList.toggle("hidden", state.viewMode === "list");
   listEl.classList.toggle("active", state.viewMode === "list");
+
+  applySearch();
 }
 
 function groupByLocation(projects) {
@@ -214,8 +251,11 @@ function showContextMenu(x, y, project) {
   const menu = document.getElementById("ctx-menu");
   menu.innerHTML = `
     <div class="ctx-menu-item" data-action="open">Open detail</div>
-    <div class="ctx-menu-item" data-action="copy">Copy path</div>
+    <div class="ctx-menu-item" data-action="editor">Open in Editor</div>
+    <div class="ctx-menu-item" data-action="terminal">Open in Terminal</div>
+    <div class="ctx-menu-item" data-action="finder">Reveal in Finder</div>
     <div class="ctx-menu-sep"></div>
+    <div class="ctx-menu-item" data-action="copy">Copy path</div>
     <div class="ctx-menu-item" data-action="star"><svg width="14" height="14" viewBox="0 0 16 16" fill="${starred ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px"><path d="M8 1.5l2 4.1 4.5.6-3.3 3.2.8 4.5L8 11.6l-4 2.3.8-4.5L1.5 6.2l4.5-.6z"/></svg>${starred ? "Unstar" : "Star"}</div>
   `;
   // Position, keep in viewport
@@ -234,13 +274,15 @@ async function handleCtxAction(action) {
   if (!ctxTarget) return;
   if (action === "open") {
     openProject(ctxTarget);
+  } else if (["editor", "terminal", "finder"].includes(action)) {
+    fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: ctxTarget.path, target: action }) }).catch(() => {});
   } else if (action === "copy") {
     navigator.clipboard.writeText(ctxTarget.path).catch(() => {});
   } else if (action === "star") {
     const starred = isStarred(ctxTarget.path);
     await toggleStar(ctxTarget.path, !starred);
+    updateStarUI(ctxTarget.path, !starred);
     renderSidebar();
-    render();
   }
   hideContextMenu();
 }
@@ -255,8 +297,17 @@ async function handleStarClick(e) {
   const path = btn.dataset.starPath;
   const starred = isStarred(path);
   await toggleStar(path, !starred);
+  updateStarUI(path, !starred);
   renderSidebar();
-  render();
+}
+
+function updateStarUI(path, starred) {
+  for (const btn of document.querySelectorAll(`[data-star-path="${CSS.escape(path)}"]`)) {
+    btn.classList.toggle("starred", starred);
+    const svg = btn.querySelector("svg");
+    if (svg) svg.setAttribute("fill", starred ? "currentColor" : "none");
+    btn.title = starred ? "Unstar" : "Star";
+  }
 }
 
 // --- Init ---
@@ -269,7 +320,7 @@ export function initProjectList() {
   document.querySelector(".sidebar-nav").addEventListener("click", e => {
     const li = e.target.closest("li[data-filter]");
     if (!li) return;
-    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li").forEach(l => l.classList.remove("active"));
+    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li, .sidebar-location").forEach(l => l.classList.remove("active"));
     li.classList.add("active");
     state.filter = li.dataset.filter === "all-projects" ? "all" : li.dataset.filter;
     const title = li.textContent.trim();
@@ -283,10 +334,28 @@ export function initProjectList() {
   document.getElementById("sidebar-collections").addEventListener("click", e => {
     const li = e.target.closest("li[data-collection]");
     if (!li) return;
-    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li").forEach(l => l.classList.remove("active"));
+    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li, .sidebar-location").forEach(l => l.classList.remove("active"));
     li.classList.add("active");
     state.filter = "collection:" + li.dataset.collection;
     const title = li.textContent.trim();
+    document.getElementById("topbar-title").textContent = title;
+    navPush({ type: "section", filter: state.filter, title });
+    updateNavButtons();
+    render();
+  });
+
+  // Sidebar location click (filter by location)
+  document.getElementById("sidebar-locations").addEventListener("click", e => {
+    if (e.target.closest(".sidebar-location-menu")) return; // handled by settings.js
+    const loc = e.target.closest("[data-location-filter]");
+    if (!loc) return;
+    const locId = loc.dataset.locationFilter;
+    const location = state.locations.find(l => l.id === locId);
+    if (!location) return;
+    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li, .sidebar-location").forEach(l => l.classList.remove("active"));
+    loc.classList.add("active");
+    state.filter = "location:" + locId;
+    const title = location.displayName;
     document.getElementById("topbar-title").textContent = title;
     navPush({ type: "section", filter: state.filter, title });
     updateNavButtons();
@@ -325,22 +394,15 @@ export function initProjectList() {
     render();
   });
 
-  // Search
+  // Search (lightweight visibility toggle, no DOM rebuild)
   document.getElementById("search").addEventListener("input", e => {
     state.searchQuery = e.target.value;
-    render();
+    applySearch();
   });
 
-  // Card click → copy path
+  // Card click → open detail (skip star button clicks)
   document.getElementById("content").addEventListener("click", e => {
     if (e.target.closest("[data-star-path]")) return; // handled separately
-    const card = e.target.closest("[data-path]");
-    if (!card) return;
-    navigator.clipboard.writeText(card.dataset.path).catch(() => {});
-  });
-
-  // Card double-click → open detail
-  document.getElementById("content").addEventListener("dblclick", e => {
     const card = e.target.closest("[data-path]");
     if (!card) return;
     const project = state.allProjects.find(p => p.path === card.dataset.path);
@@ -378,8 +440,12 @@ export function initProjectList() {
     if (entry.type !== "section") return;
     state.filter = entry.filter;
     document.getElementById("topbar-title").textContent = entry.title;
-    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li").forEach(l => l.classList.remove("active"));
-    if (entry.filter.startsWith("collection:")) {
+    document.querySelectorAll(".sidebar-nav li, .sidebar-collections li, .sidebar-starred li, .sidebar-location").forEach(l => l.classList.remove("active"));
+    if (entry.filter.startsWith("location:")) {
+      const locId = entry.filter.slice(9);
+      const el = document.querySelector(`[data-location-filter="${locId}"]`);
+      if (el) el.classList.add("active");
+    } else if (entry.filter.startsWith("collection:")) {
       const col = entry.filter.slice(11);
       const li = document.querySelector(`li[data-collection="${col}"]`);
       if (li) li.classList.add("active");

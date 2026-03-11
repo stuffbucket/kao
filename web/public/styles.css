@@ -139,6 +139,16 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.sidebar-location:hover {
+  background: var(--bg-muted);
+}
+
+.sidebar-location.active {
+  background: var(--bg-muted);
 }
 
 .sidebar-location-avatar {
@@ -1037,6 +1047,20 @@ a { color: inherit; text-decoration: none; }
   align-items: stretch;
   border-bottom: 1px solid var(--border);
 }
+
+.pd-tab-home {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  flex-shrink: 0;
+  background: var(--bg-card);
+  border: none;
+  border-right: 1px solid var(--border);
+  color: var(--fg-subtle);
+  cursor: pointer;
+}
+.pd-tab-home:hover { color: var(--fg); background: var(--bg-root); }
 
 .pd-tabs {
   display: flex;
